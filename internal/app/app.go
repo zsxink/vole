@@ -80,7 +80,7 @@ func Run() error {
 		status.New(stat, procs.PS{}).WithRunaway(board, ignore),
 	}
 	// 开发 / 实测用：VOLE_START_TAB=status 启动时直接停在状态 tab
-	start := "analyze"
+	start := "clean"
 	if v := os.Getenv("VOLE_START_TAB"); v != "" {
 		start = v
 	}
