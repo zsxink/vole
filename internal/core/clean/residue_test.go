@@ -234,3 +234,34 @@ func TestResidueFailClosed(t *testing.T) {
 		t.Fatalf("找不到已安装 app 时不列项且有说明：%+v", cat2)
 	}
 }
+
+func TestResidueRunMovesToTrash(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	orig := f.file(t, "Library/Preferences/com.gone.pref.plist", 1000)
+	res := scanAll(t, f)
+	it := mustFind(t, res, "residue.bundles:~/Library/Preferences/com.gone.pref.plist")
+	rep := Run(context.Background(), f.Env, []Item{it}, RunOptions{})
+	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusDone {
+		t.Fatalf("应清理成功：%+v", rep.Outcomes)
+	}
+	if exists(orig) || !exists(filepath.Join(f.Home, ".Trash", "com.gone.pref.plist")) {
+		t.Fatal("卸载残留应移到废纸篓")
+	}
+}
+
+func TestResidueReinstalledBeforeRunSkipped(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	orig := f.file(t, "Library/Preferences/com.gone.pref.plist", 1000)
+	res := scanAll(t, f)
+	it := mustFind(t, res, "residue.bundles:~/Library/Preferences/com.gone.pref.plist")
+	writeApp(t, f.AppRoots[0], "Returned.app", "com.gone.pref")
+	rep := Run(context.Background(), f.Env, []Item{it}, RunOptions{})
+	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusSkipped {
+		t.Fatalf("重装 app 后应跳过：%+v", rep.Outcomes)
+	}
+	if !exists(orig) {
+		t.Fatal("重装后原数据应保留")
+	}
+}
