@@ -21,6 +21,7 @@ import (
 	"vole/internal/core/binloc"
 	"vole/internal/core/status"
 	statusmole "vole/internal/core/status/mole"
+	"vole/internal/core/status/thermal"
 	"vole/internal/core/sysenv"
 	"vole/internal/i18n"
 )
@@ -181,7 +182,7 @@ func runStatus(args []string) error {
 
 	start, n := time.Now(), 0
 	enc := json.NewEncoder(os.Stdout)
-	err = (&statusmole.Source{Binary: bin}).Watch(ctx, *interval, func(s status.Snapshot) {
+	err = thermal.Wrap(&statusmole.Source{Binary: bin}).Watch(ctx, *interval, func(s status.Snapshot) {
 		n++
 		if *asJSON {
 			_ = enc.Encode(s)

@@ -20,6 +20,7 @@ import (
 	corestore "vole/internal/core/settings"
 	corestatus "vole/internal/core/status"
 	statusmole "vole/internal/core/status/mole"
+	"vole/internal/core/status/thermal"
 	"vole/internal/core/sysenv"
 	"vole/internal/features/analyze"
 	"vole/internal/features/apps"
@@ -145,7 +146,7 @@ func statusSource() corestatus.Source {
 	if err != nil {
 		return missingStatus{err}
 	}
-	return &statusmole.Source{Binary: bin}
+	return thermal.Wrap(&statusmole.Source{Binary: bin})
 }
 
 // missingStatus 是找不到 status 二进制时的数据源。
