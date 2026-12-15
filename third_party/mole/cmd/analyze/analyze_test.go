@@ -16,10 +16,11 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -103,21 +104,17 @@ func cancelAndDrainLiveScan(start liveScanStartMsg) {
 	}
 }
 
-func installBlockingDuProbe(t *testing.T) string {
+func installBlockingFoldedDirProbe(t *testing.T) string {
 	t.Helper()
 
-	binDir := t.TempDir()
-	started := filepath.Join(binDir, "du-started")
-	duStub := filepath.Join(binDir, "du")
-	stub := "#!/bin/sh\n" +
-		"printf started > \"$MOLE_TEST_DU_STARTED\"\n" +
-		"exec /usr/bin/tail -f /dev/null\n"
-	if err := os.WriteFile(duStub, []byte(stub), 0o755); err != nil {
-		t.Fatalf("write du stub: %v", err)
+	started := filepath.Join(t.TempDir(), "folded-started")
+	previous := foldedDirSizeFn
+	foldedDirSizeFn = func(ctx context.Context, root string, limiter *scanLimiter, filesScanned, dirsScanned, bytesScanned *int64, currentPath *atomic.Value) (foldedDirResult, error) {
+		_ = os.WriteFile(started, []byte("started"), 0o644)
+		<-ctx.Done()
+		return foldedDirResult{}, ctx.Err()
 	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	useDuStub(t, duStub)
-	t.Setenv("MOLE_TEST_DU_STARTED", started)
+	t.Cleanup(func() { foldedDirSizeFn = previous })
 	return started
 }
 
@@ -289,8 +286,50 @@ func TestScanPathConcurrentDedupsHardlinks(t *testing.T) {
 	if result.TotalSize != want {
 		t.Fatalf("expected hardlinked media counted once (total %d), got %d", want, result.TotalSize)
 	}
-	if !result.dedupedHardlink {
-		t.Fatalf("expected dedupedHardlink flag to be set when a hardlink is deduped")
+	if !result.hasSharedFiles {
+		t.Fatalf("expected hasSharedFiles flag to be set when a hardlink is deduped")
+	}
+}
+
+func TestDirectoryJSONDeduplicatesHardlinksAcrossRepeatedScans(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	left := filepath.Join(root, "left", "nested")
+	right := filepath.Join(root, "right")
+	plain := filepath.Join(root, "independent")
+	for _, dir := range []string{left, right, plain} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := filepath.Join(left, "media.bin")
+	control := filepath.Join(plain, "ordinary.bin")
+	payload := make([]byte, subdirCacheMinSize+4096)
+	for _, path := range []string{source, control} {
+		if err := os.WriteFile(path, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(source, filepath.Join(right, "media-link.bin")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := getActualFileSize(source, info)
+	if size < subdirCacheMinSize {
+		t.Fatalf("fixture allocated %d bytes, below cache threshold", size)
+	}
+	for attempt := 1; attempt <= 3; attempt++ {
+		result := performDirectoryScanForJSON(root)
+		if result.ScanStatus != scanComplete || result.TotalSize != 2*size || result.TotalFiles != 3 || len(result.LargeFiles) != 2 {
+			t.Fatalf("scan %d: status=%s size=%d files=%d large=%d; want complete, %d bytes, 3 paths, 2 large files",
+				attempt, result.ScanStatus, result.TotalSize, result.TotalFiles, len(result.LargeFiles), 2*size)
+		}
+	}
+	if _, err := loadCacheFromDisk(plain); err != nil {
+		t.Fatalf("independent subtree should still be cached: %v", err)
 	}
 }
 
@@ -398,7 +437,7 @@ func TestUpdateKeyEscGoesBackFromDirectoryView(t *testing.T) {
 		entries: []dirEntry{{Name: "file.txt", Path: "/tmp/child/file.txt", Size: 1}},
 	}
 
-	updated, cmd := m.updateKey(tea.KeyMsg{Type: tea.KeyEsc})
+	updated, cmd := m.updateKey(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if cmd != nil {
 		t.Fatalf("expected no command when returning from cached history, got %v", cmd)
 	}
@@ -418,12 +457,171 @@ func TestUpdateKeyEscGoesBackFromDirectoryView(t *testing.T) {
 func TestUpdateKeyCtrlCQuits(t *testing.T) {
 	m := model{}
 
-	_, cmd := m.updateKey(tea.KeyMsg{Type: tea.KeyCtrlC})
+	_, cmd := m.updateKey(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if cmd == nil {
 		t.Fatalf("expected quit command for Ctrl+C")
 	}
 	if _, ok := cmd().(tea.QuitMsg); !ok {
 		t.Fatalf("expected tea.QuitMsg from quit command")
+	}
+}
+
+func TestUpdateKeyPagesThroughAnalyzeLists(t *testing.T) {
+	t.Run("directory viewport", func(t *testing.T) {
+		m := model{height: 16, entries: make([]dirEntry, 20), selected: 8}
+		updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyPgDown})
+		m = updated.(model)
+		if m.selected != 13 || m.offset != 6 {
+			t.Fatalf("after Page Down got selected=%d offset=%d, want 13 and 6", m.selected, m.offset)
+		}
+		updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyPgUp})
+		m = updated.(model)
+		if m.selected != 8 || m.offset != 6 {
+			t.Fatalf("after Page Up got selected=%d offset=%d, want 8 and 6", m.selected, m.offset)
+		}
+	})
+
+	t.Run("large files clamps at both ends", func(t *testing.T) {
+		m := model{height: 15, showLargeFiles: true, largeFiles: make([]fileEntry, 4)}
+		updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyPgDown})
+		m = updated.(model)
+		if m.largeSelected != 3 || m.largeOffset != 0 {
+			t.Fatalf("after Page Down got selected=%d offset=%d, want 3 and 0", m.largeSelected, m.largeOffset)
+		}
+		updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyPgUp})
+		m = updated.(model)
+		if m.largeSelected != 0 || m.largeOffset != 0 {
+			t.Fatalf("after Page Up got selected=%d offset=%d, want 0 and 0", m.largeSelected, m.largeOffset)
+		}
+	})
+}
+
+func TestScrollMarginKeepsLookaheadAndReachesBothEnds(t *testing.T) {
+	// height=16 -> viewport=10, margin=10/4=2, maxOffset=10 for 20 entries.
+	m := model{height: 16, entries: make([]dirEntry, 20)}
+	for step := 1; step < 20; step++ {
+		updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyDown})
+		m = updated.(model)
+		if m.selected != step {
+			t.Fatalf("step %d: selected=%d", step, m.selected)
+		}
+		switch {
+		case step <= 7:
+			if m.offset != 0 {
+				t.Fatalf("step %d: scrolled too early, offset=%d", step, m.offset)
+			}
+		case step <= 17:
+			if want := step - 10 + 1 + 2; m.offset != want {
+				t.Fatalf("step %d: offset=%d, want %d for 2-row bottom lookahead", step, m.offset, want)
+			}
+		default:
+			if m.offset != 10 {
+				t.Fatalf("step %d: offset=%d, want clamped maxOffset 10", step, m.offset)
+			}
+		}
+	}
+
+	for step := 18; step >= 0; step-- {
+		updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyUp})
+		m = updated.(model)
+		if m.selected != step {
+			t.Fatalf("up step %d: selected=%d", step, m.selected)
+		}
+		switch {
+		case step >= 12:
+			if m.offset != 10 {
+				t.Fatalf("up step %d: scrolled too early, offset=%d", step, m.offset)
+			}
+		case step >= 2:
+			if want := step - 2; m.offset != want {
+				t.Fatalf("up step %d: offset=%d, want %d for 2-row top lookahead", step, m.offset, want)
+			}
+		default:
+			if m.offset != 0 {
+				t.Fatalf("up step %d: offset=%d, want clamped 0", step, m.offset)
+			}
+		}
+	}
+
+	// Tiny viewports shrink the margin so selection never escapes [offset, offset+viewport).
+	for _, height := range []int{7, 8, 9, 10} {
+		tiny := model{height: height, entries: make([]dirEntry, 10)}
+		viewport := calculateViewport(height, false)
+		for range 10 {
+			updated, _ := tiny.updateKey(tea.KeyPressMsg{Code: tea.KeyDown})
+			tiny = updated.(model)
+			if tiny.selected < tiny.offset || tiny.selected >= tiny.offset+viewport {
+				t.Fatalf("height %d: selected %d escaped [%d, %d)", height, tiny.selected, tiny.offset, tiny.offset+viewport)
+			}
+		}
+	}
+}
+
+func TestAnalyzeViewFits80ColumnTerminal(t *testing.T) {
+	old := time.Now().Add(-400 * 24 * time.Hour)
+	longDir := "/Users/example/Library/Application Support/SomeVeryLongVendorName/NestedCacheFolder"
+
+	assertMaxWidth := func(t *testing.T, label, rendered string, limit int) {
+		t.Helper()
+		for i, line := range strings.Split(ansi.Strip(rendered), "\n") {
+			if w := displayWidth(line); w > limit {
+				t.Fatalf("%s line %d is %d columns (> %d): %q", label, i+1, w, limit, line)
+			}
+		}
+	}
+
+	dirModel := model{
+		path:      longDir,
+		width:     80,
+		height:    24,
+		scanState: scanComplete,
+		totalSize: 6_100_000_000,
+		history:   []historyEntry{{Path: "/Users/example/Library"}},
+		entries: []dirEntry{
+			{Name: "Containers", Path: longDir + "/Containers", Size: 3_500_000_000, IsDir: true, State: scanComplete, LastAccess: old},
+			{Name: "Application Support", Path: longDir + "/Application Support", Size: 1_300_000_000, IsDir: true, State: scanComplete},
+			{Name: "Caches", Path: longDir + "/Caches", Size: 1_300_000_000, IsDir: true, State: scanComplete},
+		},
+		largeFiles: []fileEntry{
+			{Name: "archive-bundle-2026-backup.tar.zst", Path: longDir + "/archive-bundle-2026-backup.tar.zst", Size: 3_500_000_000},
+		},
+	}
+
+	dirView := dirModel.View().Content
+	assertMaxWidth(t, "80-col directory view", dirView, 80)
+	strippedDir := ansi.Strip(dirView)
+	if !strings.Contains(rowContaining(strippedDir, "Containers"), "3.5 GB") {
+		t.Fatalf("expected uncropped 3.5 GB unit in 80-col directory row:\n%s", strippedDir)
+	}
+
+	largeModel := dirModel
+	largeModel.showLargeFiles = true
+	largeView := largeModel.View().Content
+	assertMaxWidth(t, "80-col large-files view", largeView, 80)
+	if !strings.Contains(rowContaining(ansi.Strip(largeView), ".tar.zst"), "3.5 GB") {
+		t.Fatalf("expected uncropped 3.5 GB unit in 80-col large-files row:\n%s", ansi.Strip(largeView))
+	}
+
+	overviewModel := model{
+		path:       "/",
+		isOverview: true,
+		width:      80,
+		height:     24,
+		scanState:  scanComplete,
+		totalSize:  3_500_000_000,
+		diskFree:   42_000_000_000,
+		history:    []historyEntry{{Path: "/Users/example"}},
+		entries: []dirEntry{
+			{Name: "User Library", Path: "/Users/example/Library", Size: 3_500_000_000, IsDir: true, State: scanComplete, LastAccess: old},
+		},
+	}
+	assertMaxWidth(t, "80-col overview", overviewModel.View().Content, 80)
+
+	// Widening reveals the full 24-cell bar, secondary hints, and age markers.
+	dirModel.width = 130
+	wideStripped := ansi.Strip(dirModel.View().Content)
+	if !strings.Contains(wideStripped, ">1yr") || !strings.Contains(wideStripped, "P Preview") || !strings.Contains(wideStripped, "F File") {
+		t.Fatalf("expected wide terminal to reveal age hint and secondary controls:\n%s", wideStripped)
 	}
 }
 
@@ -485,7 +683,7 @@ func TestViewDeleteConfirmShowsUninstallHintForAppBundle(t *testing.T) {
 		deleteTarget:  &entry,
 	}
 
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "mo uninstall Safari") {
 		t.Fatalf("expected app-specific uninstall command, got:\n%s", view)
 	}
@@ -503,7 +701,7 @@ func TestViewDeleteConfirmNoHintForRegularDirectory(t *testing.T) {
 		deleteTarget:  &entry,
 	}
 
-	view := m.View()
+	view := m.View().Content
 	if strings.Contains(view, "mo uninstall") {
 		t.Fatalf("did not expect uninstall hint for a regular directory, got:\n%s", view)
 	}
@@ -520,7 +718,7 @@ func TestViewDeleteConfirmMultiSelectShowsGenericHint(t *testing.T) {
 		deleteTarget:  &cache,
 	}
 
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "mo uninstall <App>") {
 		t.Fatalf("expected generic uninstall hint for multi-select containing an app bundle, got:\n%s", view)
 	}
@@ -535,7 +733,7 @@ func TestViewShowsEscBackAndCtrlCQuitHints(t *testing.T) {
 		totalSize:  1024,
 	}
 
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "Esc Back") {
 		t.Fatalf("expected Esc Back hint in view, got:\n%s", view)
 	}
@@ -559,7 +757,7 @@ func TestOverviewPendingSizeUsesScanningSpinner(t *testing.T) {
 		totalSize: 16 << 30,
 	}
 
-	view := m.View()
+	view := m.View().Content
 	if strings.Contains(view, "pending") {
 		t.Fatalf("pending rows must not render a text placeholder, got:\n%s", view)
 	}
@@ -578,7 +776,7 @@ func TestViewKeepsCachedEntriesWhileRefreshing(t *testing.T) {
 		viewNeedsRefresh: true,
 	}
 
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "warmed-child") {
 		t.Fatalf("expected cached entry to render during refresh, got:\n%s", view)
 	}
@@ -600,7 +798,7 @@ func TestViewBlanksToScanOnlyWithoutWarmCache(t *testing.T) {
 		viewNeedsRefresh: false,
 	}
 
-	view := m.View()
+	view := m.View().Content
 	if strings.Contains(view, "stale-parent-row") {
 		t.Fatalf("expected scan-only view to hide stale entries, got:\n%s", view)
 	}
@@ -620,7 +818,7 @@ func TestOverviewViewShowsFreeSpaceLabel(t *testing.T) {
 		entries:    []dirEntry{{Name: "Home", Path: "/tmp/home", Size: 1, IsDir: true}},
 	}
 
-	view := m.View()
+	view := m.View().Content
 	want := fmt.Sprintf("(%s free)", humanizeBytes(m.diskFree))
 	if !strings.Contains(view, want) {
 		t.Fatalf("expected free-space label %q in overview view, got:\n%s", want, view)
@@ -635,7 +833,7 @@ func TestOverviewViewOmitsFreeSpaceLabelWhenUnknown(t *testing.T) {
 		entries:    []dirEntry{{Name: "Home", Path: "/tmp/home", Size: 1, IsDir: true}},
 	}
 
-	view := m.View()
+	view := m.View().Content
 	if strings.Contains(view, "free)") {
 		t.Fatalf("expected overview view to omit free-space label when unavailable, got:\n%s", view)
 	}
@@ -652,7 +850,7 @@ func TestOverviewViewUsesTextOnlyLabels(t *testing.T) {
 		totalSize: 100,
 	}
 
-	view := m.View()
+	view := m.View().Content
 	for _, label := range []string{"Home", "iOS Backups"} {
 		if !strings.Contains(view, label) {
 			t.Fatalf("expected overview label %q, got:\n%s", label, view)
@@ -690,13 +888,13 @@ func TestDirectoryViewKeepsLowPercentRowsAligned(t *testing.T) {
 		colorReset, "",
 		colorBold, "",
 	)
-	largeRow := stripColors.Replace(rowContaining(m.View(), "large"))
-	tinyRow := stripColors.Replace(rowContaining(m.View(), "tiny"))
+	largeRow := stripColors.Replace(rowContaining(m.View().Content, "large"))
+	tinyRow := stripColors.Replace(rowContaining(m.View().Content, "tiny"))
 	if !strings.Contains(tinyRow, "< 0.1%") {
 		t.Fatalf("expected tiny row to show < 0.1%%, got:\n%s", tinyRow)
 	}
-	if strings.Contains(m.View(), "░") {
-		t.Fatalf("directory view should not render gray progress tracks:\n%s", m.View())
+	if strings.Contains(m.View().Content, "░") {
+		t.Fatalf("directory view should not render gray progress tracks:\n%s", m.View().Content)
 	}
 
 	largePrefix, _, largeHasDivider := strings.Cut(largeRow, "  |  ")
@@ -1659,6 +1857,49 @@ func TestScanPathConcurrentWarmsChildCachesWithoutRecursiveSpotlight(t *testing.
 	}
 }
 
+func TestScanPathConcurrentSkipsSpotlightWhenLargeFilesFull(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	root := filepath.Join(home, "root")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("mkdir root: %v", err)
+	}
+	payload := make([]byte, largeFileWarmupMinSize)
+	for i := range maxLargeFiles + 1 {
+		payload[0] = byte(i + 1)
+		p := filepath.Join(root, fmt.Sprintf("large-%02d.bin", i))
+		if err := os.WriteFile(p, payload, 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+
+	originalRunner := spotlightQueryRunner
+	var spotlightCalls atomic.Int32
+	spotlightQueryRunner = func(_ context.Context, _, _ string) ([]byte, error) {
+		spotlightCalls.Add(1)
+		return nil, nil
+	}
+	t.Cleanup(func() {
+		spotlightQueryRunner = originalRunner
+	})
+
+	var filesScanned, dirsScanned, bytesScanned int64
+	current := &atomic.Value{}
+	current.Store("")
+
+	res, err := scanPathConcurrent(context.Background(), root, &filesScanned, &dirsScanned, &bytesScanned, current)
+	if err != nil {
+		t.Fatalf("scanPathConcurrent: %v", err)
+	}
+	if len(res.LargeFiles) != maxLargeFiles {
+		t.Fatalf("large files len = %d, want %d", len(res.LargeFiles), maxLargeFiles)
+	}
+	if got := spotlightCalls.Load(); got != 0 {
+		t.Fatalf("spotlightQueryRunner called %d times when large files already full, want 0", got)
+	}
+}
+
 func TestSpotlightConsumerStopsWhenScanIsCanceled(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "large.bin")
@@ -1685,8 +1926,49 @@ func TestSpotlightConsumerStopsWhenScanIsCanceled(t *testing.T) {
 	}
 }
 
+// mdfind prints one path per line. Every candidate must survive parsing,
+// not only the last one, which is the only line without a trailing newline.
+func TestSpotlightKeepsEveryOutputLine(t *testing.T) {
+	root := t.TempDir()
+	if isInFoldedDir(root) {
+		// Spotlight drops candidates under folded names such as "tmp", so
+		// nothing could be returned when TMPDIR sits below one.
+		t.Skipf("temp dir %s is below a folded directory", root)
+	}
+	var paths []string
+	for _, name := range []string{"a.bin", "b.bin", "c.bin"} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte(strings.Repeat("x", 4096)), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		paths = append(paths, path)
+	}
+
+	originalRunner := spotlightQueryRunner
+	spotlightQueryRunner = func(_ context.Context, _, _ string) ([]byte, error) {
+		return []byte(strings.Join(paths, "\n") + "\n"), nil
+	}
+	t.Cleanup(func() {
+		spotlightQueryRunner = originalRunner
+	})
+
+	files, err := findLargeFilesWithSpotlight(context.Background(), root, 1)
+	if err != nil {
+		t.Fatalf("findLargeFilesWithSpotlight returned error: %v", err)
+	}
+	got := make(map[string]bool, len(files))
+	for _, file := range files {
+		got[file.Path] = true
+	}
+	for _, path := range paths {
+		if !got[path] {
+			t.Fatalf("Spotlight result is missing %s; got %+v", path, files)
+		}
+	}
+}
+
 func TestScanCmdTreatsWarmedCacheAsStale(t *testing.T) {
-	home := t.TempDir()
+	home := scanHome(t)
 	t.Setenv("HOME", home)
 
 	target := filepath.Join(home, "target")
@@ -1870,7 +2152,7 @@ func TestLiveScanInitialListingShowsImmediateChildren(t *testing.T) {
 func TestLiveFoldedScanWaitsForDuPermit(t *testing.T) {
 	for _, cancelWaiting := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel_waiting_%t", cancelWaiting), func(t *testing.T) {
-			started := installBlockingDuProbe(t)
+			started := installBlockingFoldedDirProbe(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			limiter := newScanLimiter(1)
@@ -1915,7 +2197,7 @@ func TestLiveScanCancellationStopsFoldedDirectoryProbe(t *testing.T) {
 		t.Fatalf("create folded directory: %v", err)
 	}
 
-	started := installBlockingDuProbe(t)
+	started := installBlockingFoldedDirProbe(t)
 
 	ctx, cancelContext := context.WithCancel(context.Background())
 	publication := newScanPublication(ctx, cancelContext)
@@ -1961,7 +2243,7 @@ func TestLiveScanCancellationStopsNestedFoldedDirectoryProbe(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(target, ".git"), 0o755); err != nil {
 		t.Fatalf("create nested folded directory: %v", err)
 	}
-	started := installBlockingDuProbe(t)
+	started := installBlockingFoldedDirProbe(t)
 
 	ctx, cancelContext := context.WithCancel(context.Background())
 	publication := newScanPublication(ctx, cancelContext)
@@ -2067,7 +2349,7 @@ func TestLiveScanEventStreamReservesRequiredCapacity(t *testing.T) {
 }
 
 func TestCanceledLiveScanPublishesNoResultsOrCache(t *testing.T) {
-	home := t.TempDir()
+	home := scanHome(t)
 	t.Setenv("HOME", home)
 
 	root := filepath.Join(home, "root")
@@ -2081,7 +2363,7 @@ func TestCanceledLiveScanPublishesNoResultsOrCache(t *testing.T) {
 			t.Fatalf("write cacheable file: %v", err)
 		}
 	}
-	started := installBlockingDuProbe(t)
+	started := installBlockingFoldedDirProbe(t)
 
 	m := newModel(root, false)
 	start, ok := m.scanFreshCmd(root)().(liveScanStartMsg)
@@ -2191,7 +2473,7 @@ func TestOverviewHomeNavigationRendersImmediateRows(t *testing.T) {
 
 	updated, _ = got.Update(start)
 	got = updated.(model)
-	view := got.View()
+	view := got.View().Content
 	for _, want := range []string{"Downloads", "Desktop", "note.txt"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expected Home view to contain %q, got:\n%s", want, view)
@@ -2260,7 +2542,7 @@ func TestLiveScanChildUpdateUpdatesRowTotalAndCache(t *testing.T) {
 }
 
 func TestManualRefreshBypassesNestedSubdirCache(t *testing.T) {
-	home := t.TempDir()
+	home := scanHome(t)
 	t.Setenv("HOME", home)
 
 	root := filepath.Join(home, "root")
@@ -2300,7 +2582,7 @@ func TestManualRefreshBypassesNestedSubdirCache(t *testing.T) {
 		t.Fatalf("expected ordinary scan to reuse nested cache size %d, got %d", warmed.result.TotalSize, reused.result.TotalSize)
 	}
 
-	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'R'}})
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: 'R', Text: "R"})
 	if cmd == nil {
 		t.Fatalf("expected manual refresh command")
 	}
@@ -2404,18 +2686,21 @@ func TestCacheBypassSkipsHomeLibraryOverviewSnapshot(t *testing.T) {
 
 func TestLiveScanStartPreservesEntryFilterBackingList(t *testing.T) {
 	root := t.TempDir()
-	apps := filepath.Join(root, "apps")
+	// The filter matches the whole path too, and the temp root is random: a
+	// query of plain letters ("app") matched a root named ...stubs.jaPpYv and
+	// rendered both rows. An underscore never appears in those names.
+	apps := filepath.Join(root, "my_apps")
 	logs := filepath.Join(root, "logs")
 
 	m := newModel(root, false)
-	m.entryFilter = "app"
+	m.entryFilter = "y_a"
 	_ = m.scanFreshCmd(root)
 	defer m.cancelLiveScan()
 	start := liveScanStartMsg{
 		id:   m.liveScanID,
 		path: root,
 		entries: []dirEntry{
-			{Name: "apps", Path: apps, Size: -1, IsDir: true},
+			{Name: "my_apps", Path: apps, Size: -1, IsDir: true},
 			{Name: "logs", Path: logs, Size: -1, IsDir: true},
 		},
 		events: make(chan liveScanEventMsg),
@@ -2527,7 +2812,7 @@ func TestLiveScanProgressUpdatesRowBarAndPercent(t *testing.T) {
 		entry: dirEntry{Name: "child", Path: child, Size: 10, IsDir: true},
 	})
 	m = updated.(model)
-	firstRow := rowContaining(m.View(), "child")
+	firstRow := rowContaining(m.View().Content, "child")
 	firstFill := progressFillCount(firstRow)
 	if !strings.Contains(firstRow, "9.1%") {
 		t.Fatalf("expected first progress row to show 9.1%%, got:\n%s", firstRow)
@@ -2540,7 +2825,7 @@ func TestLiveScanProgressUpdatesRowBarAndPercent(t *testing.T) {
 		entry: dirEntry{Name: "child", Path: child, Size: 50, IsDir: true},
 	})
 	m = updated.(model)
-	secondRow := rowContaining(m.View(), "child")
+	secondRow := rowContaining(m.View().Content, "child")
 	secondFill := progressFillCount(secondRow)
 	if !strings.Contains(secondRow, "33.3%") {
 		t.Fatalf("expected second progress row to show 33.3%%, got:\n%s", secondRow)
@@ -2586,7 +2871,7 @@ func TestLiveScanContinuousSortKeepsCursorByPath(t *testing.T) {
 	m = updated.(model)
 	updated, _ = m.Update(tickMsg(time.Now()))
 	m = updated.(model)
-	updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeyDown})
+	updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = updated.(model)
 	updated, _ = m.Update(tickMsg(time.Now()))
 	m = updated.(model)
@@ -2639,7 +2924,7 @@ func TestLiveScanSortCanFreezeAfterNavigationKey(t *testing.T) {
 	m = updated.(model)
 	updated, _ = m.Update(tickMsg(time.Now()))
 	m = updated.(model)
-	updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeyDown})
+	updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = updated.(model)
 	updated, _ = m.Update(tickMsg(time.Now()))
 	m = updated.(model)
@@ -2675,13 +2960,13 @@ func TestLiveScanSortDoesNotFreezeWhenCursorCannotMove(t *testing.T) {
 		{Name: "only", Path: filepath.Join(root, "only"), Size: 10, IsDir: true},
 	}
 
-	updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeyUp})
+	updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyUp})
 	m = updated.(model)
 	if !m.autoSortLiveEntries {
 		t.Fatal("an up key at the first row must not freeze live sorting")
 	}
 
-	updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeyDown})
+	updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = updated.(model)
 	if !m.autoSortLiveEntries {
 		t.Fatal("a down key with no next row must not freeze live sorting")
@@ -2701,7 +2986,7 @@ func TestScanningViewRendersRowsWithSpinner(t *testing.T) {
 		liveScanningPaths: map[string]bool{"/tmp/project/child": true},
 	}
 
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "child") || !strings.Contains(view, "file.txt") {
 		t.Fatalf("expected scanning view to render rows, got:\n%s", view)
 	}
@@ -2723,7 +3008,7 @@ func TestScanningViewShowsSpinnerDividerForPartiallySizedFolders(t *testing.T) {
 		liveScanningPaths: map[string]bool{"/tmp/project/child": true},
 	}
 
-	view := m.View()
+	view := m.View().Content
 	childRow := rowContaining(view, "child")
 	fileRow := rowContaining(view, "file.txt")
 	if !strings.Contains(childRow, spinnerFrames[m.spinner]) {
@@ -2762,7 +3047,7 @@ func TestEnterSelectedDirMarksScanningParentForRefresh(t *testing.T) {
 }
 
 func TestEnterSelectedDirRefreshesStaleInMemoryCache(t *testing.T) {
-	home := t.TempDir()
+	home := scanHome(t)
 	t.Setenv("HOME", home)
 
 	parent := filepath.Join(home, "parent")
@@ -2830,7 +3115,7 @@ func TestEnterSelectedDirRefreshesStaleInMemoryCache(t *testing.T) {
 }
 
 func TestGoBackRefreshesHistoryEntryNeedingRefresh(t *testing.T) {
-	home := t.TempDir()
+	home := scanHome(t)
 	t.Setenv("HOME", home)
 
 	child := filepath.Join(home, "child")
@@ -3184,7 +3469,7 @@ func setChangedAfterRecentScan(t *testing.T, dir string, save func()) {
 // as current for up to 24 hours: the TUI showed the old sizes with no refresh,
 // and a parent scan folded the old subtree total into its own.
 func TestLoadCacheRefusesRecentEntryAfterDirectoryChanges(t *testing.T) {
-	home := t.TempDir()
+	home := scanHome(t)
 	t.Setenv("HOME", home)
 
 	target := filepath.Join(home, "recent-change-target")
@@ -3462,7 +3747,7 @@ func TestDeleteViewHidesZeroTally(t *testing.T) {
 	var counter int64
 	m := model{deleting: true, deleteCount: &counter}
 
-	view := m.View()
+	view := m.View().Content
 	if strings.Contains(view, "0 items") {
 		t.Fatalf("expected no zero tally while nothing has completed, got:\n%s", view)
 	}
@@ -3471,7 +3756,7 @@ func TestDeleteViewHidesZeroTally(t *testing.T) {
 	}
 
 	atomic.StoreInt64(&counter, 2)
-	view = m.View()
+	view = m.View().Content
 	if !strings.Contains(view, "2") || !strings.Contains(view, "items") {
 		t.Fatalf("expected the tally once paths completed, got:\n%s", view)
 	}
@@ -3526,6 +3811,151 @@ func TestDeleteProgressPartialFailureRemovesSucceededPathsAndRefreshes(t *testin
 	if cmd == nil {
 		t.Fatal("expected partial success to trigger a rescan")
 	}
+}
+
+func TestDeleteFailurePartialAndAuditWarningRenderInViews(t *testing.T) {
+	// A complete post-delete rescan stores an overview size; keep it out of the
+	// caller's analyzer cache.
+	t.Setenv("HOME", t.TempDir())
+	resetOverviewSnapshotForTest()
+	t.Cleanup(resetOverviewSnapshotForTest)
+
+	const longPath = "/Users/example/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+	newDirModel := func(showLarge bool, entryCount int) (model, string, string) {
+		var filesScanned, dirsScanned, bytesScanned int64
+		var currentPath atomic.Value
+		parent := t.TempDir()
+		removed := filepath.Join(parent, "removed")
+		failed := filepath.Join(parent, "failed")
+		entries := []dirEntry{{Name: "removed", Path: removed, Size: 10}, {Name: "failed", Path: failed, Size: 20}}
+		for i := len(entries); i < entryCount; i++ {
+			name := fmt.Sprintf("item-%02d", i)
+			entries = append(entries, dirEntry{Name: name, Path: filepath.Join(parent, name), Size: int64(100 + i)})
+		}
+		var total int64
+		for _, e := range entries {
+			total += e.Size
+		}
+		m := model{
+			width:              80,
+			height:             24,
+			path:               parent,
+			showLargeFiles:     showLarge,
+			entries:            slices.Clone(entries),
+			entriesAll:         slices.Clone(entries),
+			largeFiles:         []fileEntry{{Name: "removed", Path: removed, Size: 10}, {Name: "failed", Path: failed, Size: 20}},
+			largeFilesAll:      []fileEntry{{Name: "removed", Path: removed, Size: 10}, {Name: "failed", Path: failed, Size: 20}},
+			totalSize:          total,
+			deleting:           true,
+			filesScanned:       &filesScanned,
+			dirsScanned:        &dirsScanned,
+			bytesScanned:       &bytesScanned,
+			currentPath:        &currentPath,
+			cache:              map[string]historyEntry{parent: {}},
+			multiSelected:      map[string]bool{},
+			largeMultiSelected: map[string]bool{},
+		}
+		t.Cleanup(func() { m.cancelBackgroundCacheWrites(nil) })
+		return m, removed, failed
+	}
+	finishRescan := func(t *testing.T, m model, entries []dirEntry, large []fileEntry) model {
+		t.Helper()
+		var total int64
+		for _, e := range entries {
+			total += e.Size
+		}
+		updated, _ := m.Update(scanResultMsg{
+			id:     m.liveScanID,
+			path:   m.path,
+			result: scanResult{Entries: entries, LargeFiles: large, TotalSize: total, State: scanComplete},
+		})
+		got := updated.(model)
+		got.cancelBackgroundCacheWrites(nil)
+		return got
+	}
+	// What the Bubble Tea renderer can show: it clips each line at the
+	// terminal width and drops lines from the top beyond its height.
+	assertOnScreen := func(t *testing.T, m model, want ...string) {
+		t.Helper()
+		view := m.View().Content
+		lines := strings.Split(view, "\n")
+		if len(lines) > m.height {
+			t.Fatalf("view has %d lines for a %d-line terminal, so the header scrolls off:\n%s", len(lines), m.height, view)
+		}
+		if !strings.Contains(view, "Analyze Disk") {
+			t.Fatalf("header is not on screen:\n%s", view)
+		}
+		var visible strings.Builder
+		for _, line := range lines {
+			if w := ansi.StringWidth(line); w > m.width {
+				t.Fatalf("line is %d cells wide in a %d-cell terminal and will be clipped: %q", w, m.width, ansi.Strip(line))
+			}
+			visible.WriteString(ansi.Strip(line))
+		}
+		squash := func(s string) string { return strings.Join(strings.Fields(s), "") }
+		screen := squash(visible.String())
+		for _, text := range want {
+			if !strings.Contains(screen, squash(text)) {
+				t.Fatalf("%q is not visible at %dx%d:\n%s", text, m.width, m.height, view)
+			}
+		}
+	}
+
+	t.Run("total refusal shows the reason and keeps the selected last row visible", func(t *testing.T) {
+		m, _, _ := newDirModel(false, 40)
+		m.selected = len(m.entries) - 1
+		m.clampEntrySelection()
+		last := m.entries[m.selected].Name
+		updated, _ := m.Update(deleteProgressMsg{
+			done:  true,
+			err:   fmt.Errorf("protected path cannot be deleted: %s", longPath),
+			count: 0,
+		})
+		assertOnScreen(t, updated.(model), "Failed to move to Trash: protected path cannot be deleted: "+longPath, last)
+	})
+
+	t.Run("partial failure and log warning survive the rescan of a full list", func(t *testing.T) {
+		m, removed, _ := newDirModel(false, 40)
+		m.selected = len(m.entries) - 1
+		m.clampEntrySelection()
+		last := m.entries[m.selected].Name
+		updated, _ := m.Update(deleteProgressMsg{
+			done:         true,
+			err:          fmt.Errorf("protected path cannot be deleted: %s", longPath),
+			count:        1,
+			removedPaths: []string{removed},
+			logWarning:   "could not update operations log",
+		})
+		got := updated.(model)
+		remaining := slices.DeleteFunc(slices.Clone(got.entriesAll), func(e dirEntry) bool { return e.Path == removed })
+		got = finishRescan(t, got, remaining, nil)
+		assertOnScreen(t, got,
+			"Moved 1 items to Trash, some failed: protected path cannot be deleted: "+longPath,
+			"could not update operations log",
+			last)
+	})
+
+	t.Run("log warning shows in Top Files and clears on navigation", func(t *testing.T) {
+		m, removed, failed := newDirModel(true, 2)
+		m.history = []historyEntry{{Path: filepath.Dir(m.path), Entries: []dirEntry{{Name: "p", Path: m.path, Size: 30, IsDir: true}}}}
+		updated, _ := m.Update(deleteProgressMsg{
+			done:         true,
+			count:        1,
+			removedPaths: []string{removed},
+			logWarning:   "could not update operations log",
+		})
+		got := finishRescan(t, updated.(model),
+			[]dirEntry{{Name: "failed", Path: failed, Size: 20}},
+			[]fileEntry{{Name: "failed", Path: failed, Size: 20}})
+		assertOnScreen(t, got, "could not update operations log")
+
+		got.showLargeFiles = false
+		updated, _ = got.goBack()
+		got = updated.(model)
+		if strings.Contains(got.View().Content, "could not update operations log") {
+			t.Fatalf("expected the notice to clear on goBack, got:\n%s", got.View().Content)
+		}
+	})
 }
 
 func TestPathIsWithinHandlesFilesystemRoot(t *testing.T) {
@@ -3672,7 +4102,7 @@ func TestLiveScanKeepsUnavailableDirectoryAndPartialTotal(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("permission fixture requires an unprivileged user")
 	}
-	home := t.TempDir()
+	home := scanHome(t)
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "root")
 	locked := filepath.Join(root, "locked")
@@ -3713,7 +4143,7 @@ func TestPartialScanViewRetainsUnavailableEntries(t *testing.T) {
 	if len(m.entries) != 2 || m.scanState != scanPartial || m.overviewSizeCache[root] != 1<<20 {
 		t.Fatalf("completion lost partial state or published incomplete snapshot: %+v", m)
 	}
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "locked") || !strings.Contains(view, "unknown") || !strings.Contains(view, humanizeBytes(4096)+"+") {
 		t.Fatalf("partial view must retain unknown row and mark total: %s", view)
 	}
@@ -3724,8 +4154,8 @@ func TestPartialScanViewRetainsUnavailableEntries(t *testing.T) {
 	m.multiSelected = map[string]bool{locked: true}
 	m.deleteTarget = &m.entries[1]
 	m.deleteConfirm = true
-	if !strings.Contains(m.View(), "locked, unknown") {
-		t.Fatalf("confirmation pretended size was zero: %s", m.View())
+	if !strings.Contains(m.View().Content, "locked, unknown") {
+		t.Fatalf("confirmation pretended size was zero: %s", m.View().Content)
 	}
 }
 
@@ -3733,7 +4163,7 @@ func TestPartialScanCoverageSurvivesEntryLimit(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("permission fixture requires an unprivileged user")
 	}
-	home := t.TempDir()
+	home := scanHome(t)
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "root")
 	locked := filepath.Join(root, "locked")
@@ -3777,7 +4207,7 @@ func TestPartialNavigationRefreshRecoversCoverage(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("permission fixture requires an unprivileged user")
 	}
-	home := t.TempDir()
+	home := scanHome(t)
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "root")
 	readable := filepath.Join(root, "readable")
@@ -3812,12 +4242,12 @@ func TestPartialNavigationRefreshRecoversCoverage(t *testing.T) {
 	if m.path != root || m.scanState != scanPartial || m.scanning || cmd != nil {
 		t.Fatalf("return lost partial history or rescanned a denied folder: path=%s state=%s scanning=%t", m.path, m.scanState, m.scanning)
 	}
-	updated, cmd = m.updateKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	updated, cmd = m.updateKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m = updated.(model)
 	updated, _ = m.Update(runScanResultCmd(t, cmd))
 	m = updated.(model)
-	if m.scanState != scanComplete || m.scanning || m.totalSize != 4096+(1<<20) || m.cache[root].NeedsRefresh || strings.Contains(m.View(), "unknown") {
-		t.Fatalf("refresh did not recover authoritative coverage: state=%s total=%d scanning=%t\n%s", m.scanState, m.totalSize, m.scanning, m.View())
+	if m.scanState != scanComplete || m.scanning || m.totalSize != 4096+(1<<20) || m.cache[root].NeedsRefresh || strings.Contains(m.View().Content, "unknown") {
+		t.Fatalf("refresh did not recover authoritative coverage: state=%s total=%d scanning=%t\n%s", m.scanState, m.totalSize, m.scanning, m.View().Content)
 	}
 }
 
@@ -3826,13 +4256,13 @@ func TestOverviewPartialMeasurementKeepsBytesAndUnknownRows(t *testing.T) {
 	m := model{path: "/", isOverview: true, width: 80, height: 24, entries: []dirEntry{{Name: "Unavailable", Path: root, IsDir: true, Size: -1}}}
 	updated, _ := m.Update(overviewSizeMsg{Path: root, Err: os.ErrPermission})
 	m = updated.(model)
-	if m.entries[0].State != scanUnavailable || !strings.Contains(m.View(), "unknown") {
-		t.Fatalf("overview hid failed measurement: %+v\n%s", m.entries, m.View())
+	if m.entries[0].State != scanUnavailable || !strings.Contains(m.View().Content, "unknown") {
+		t.Fatalf("overview hid failed measurement: %+v\n%s", m.entries, m.View().Content)
 	}
 	updated, _ = m.Update(overviewSizeMsg{Path: root, Size: 4096, Err: os.ErrPermission})
 	m = updated.(model)
-	if m.totalSize != 4096 || m.entries[0].State != scanPartial || !strings.Contains(m.View(), humanizeBytes(4096)+"+") {
-		t.Fatalf("overview discarded partial bytes: %+v\n%s", m.entries, m.View())
+	if m.totalSize != 4096 || m.entries[0].State != scanPartial || !strings.Contains(m.View().Content, humanizeBytes(4096)+"+") {
+		t.Fatalf("overview discarded partial bytes: %+v\n%s", m.entries, m.View().Content)
 	}
 }
 
@@ -3872,7 +4302,7 @@ func TestOverviewMeasurementFailureStatus(t *testing.T) {
 			if m.entries[0].Size != tc.size || m.entries[0].State != tc.state || m.totalSize != tc.size || !m.overviewScanning {
 				t.Fatalf("status changed measurement coverage or stopped later work: %+v", m)
 			}
-			view := m.View()
+			view := m.View().Content
 			if !strings.Contains(view, tc.reason) {
 				t.Fatalf("measurement reason is absent from view: %s", view)
 			}
@@ -3901,20 +4331,20 @@ func TestSelectionAndConfirmationPreserveMeasurementCoverage(t *testing.T) {
 				{Name: "target", Path: filepath.Join(root, "target"), Size: tc.size, State: tc.state},
 				{Name: "readable", Path: filepath.Join(root, "readable"), Size: 4096},
 			}}
-			updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeySpace})
+			updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeySpace})
 			m = updated.(model)
 			if m.status != "1 selected, "+tc.label {
 				t.Fatalf("selection lost coverage: %q", m.status)
 			}
-			updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeyBackspace})
+			updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyBackspace})
 			m = updated.(model)
-			if !strings.Contains(m.View(), "target, "+tc.label) {
-				t.Fatalf("confirmation disagrees with selection: %s", m.View())
+			if !strings.Contains(m.View().Content, "target, "+tc.label) {
+				t.Fatalf("confirmation disagrees with selection: %s", m.View().Content)
 			}
-			updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeyEsc})
+			updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyEsc})
 			m = updated.(model)
 			m.selected = 1
-			updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeySpace})
+			updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeySpace})
 			m = updated.(model)
 			label := humanizeBytes(4096 + tc.size)
 			if tc.state != scanComplete {
@@ -3923,10 +4353,10 @@ func TestSelectionAndConfirmationPreserveMeasurementCoverage(t *testing.T) {
 			if m.status != "2 selected, "+label {
 				t.Fatalf("mixed selection lost coverage: %q", m.status)
 			}
-			updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeyBackspace})
+			updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyBackspace})
 			m = updated.(model)
-			if !strings.Contains(m.View(), "2 items, "+label) {
-				t.Fatalf("mixed confirmation disagrees with selection: %s", m.View())
+			if !strings.Contains(m.View().Content, "2 items, "+label) {
+				t.Fatalf("mixed confirmation disagrees with selection: %s", m.View().Content)
 			}
 		})
 	}
@@ -3990,7 +4420,7 @@ func TestDeniedFolderPartialIsServedFromDiskCacheOnRevisit(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("permission fixture requires an unprivileged user")
 	}
-	home := t.TempDir()
+	home := scanHome(t)
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "root")
 	locked := filepath.Join(root, "locked")
@@ -4027,24 +4457,29 @@ func TestDeniedFolderPartialIsServedFromDiskCacheOnRevisit(t *testing.T) {
 		}
 		updated, cmd := m.Update(msg)
 		m = updated.(model)
-		if cmd != nil || m.scanning || m.scanState != scanPartial || !strings.Contains(m.View(), humanizeBytes(4096)+"+") {
-			t.Fatalf("visit %d lost partial state or refreshed: state=%s scanning=%t\n%s", visit, m.scanState, m.scanning, m.View())
+		if cmd != nil || m.scanning || m.scanState != scanPartial || !strings.Contains(m.View().Content, humanizeBytes(4096)+"+") {
+			t.Fatalf("visit %d lost partial state or refreshed: state=%s scanning=%t\n%s", visit, m.scanState, m.scanning, m.View().Content)
 		}
 	}
 }
 
 func TestTransientPartialIsNotCachedAndDenialOnlyPartialIs(t *testing.T) {
+	var mixedFailures scanFailures
+	mixedFailures.record(os.ErrPermission)
+	mixedFailures.record(syscall.EDEADLK)
+
 	for _, tc := range []struct {
 		name      string
 		stderr    string
+		walkerErr error
 		transient bool
 	}{
-		{name: "permission denied", stderr: "du: /x/locked: Permission denied"},
-		{name: "operation not permitted", stderr: "du: /x/Mail: Operation not permitted"},
-		{name: "io error", stderr: "du: /x/disk: Input/output error", transient: true},
-		{name: "dataless directory", stderr: "du: /x/placeholder: Resource deadlock avoided", transient: true},
-		{name: "mixed failures", stderr: "du: /x/locked: Permission denied\ndu: /x/placeholder: Resource deadlock avoided", transient: true},
-		{name: "no diagnostic", transient: true},
+		{name: "permission denied", stderr: "du: /x/locked: Permission denied", walkerErr: os.ErrPermission},
+		{name: "operation not permitted", stderr: "du: /x/Mail: Operation not permitted", walkerErr: syscall.EPERM},
+		{name: "io error", stderr: "du: /x/disk: Input/output error", walkerErr: syscall.EIO, transient: true},
+		{name: "dataless directory", stderr: "du: /x/placeholder: Resource deadlock avoided", walkerErr: syscall.EDEADLK, transient: true},
+		{name: "mixed failures", stderr: "du: /x/locked: Permission denied\ndu: /x/placeholder: Resource deadlock avoided", walkerErr: mixedFailures.err(), transient: true},
+		{name: "no diagnostic", walkerErr: errors.New("unknown failure"), transient: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -4060,6 +4495,12 @@ func TestTransientPartialIsNotCachedAndDenialOnlyPartialIs(t *testing.T) {
 			t.Setenv("PATH", stubDir)
 			useDuStub(t, filepath.Join(stubDir, "du"))
 
+			previous := foldedDirSizeFn
+			foldedDirSizeFn = func(context.Context, string, *scanLimiter, *int64, *int64, *int64, *atomic.Value) (foldedDirResult, error) {
+				return foldedDirResult{size: 8192}, tc.walkerErr
+			}
+			t.Cleanup(func() { foldedDirSizeFn = previous })
+
 			var files, dirs, bytes int64
 			current := &atomic.Value{}
 			current.Store("")
@@ -4068,7 +4509,7 @@ func TestTransientPartialIsNotCachedAndDenialOnlyPartialIs(t *testing.T) {
 				t.Fatal(err)
 			}
 			if result.State != scanPartial || result.TotalSize != 8192 {
-				t.Fatalf("partial du result lost: state=%s size=%d", result.State, result.TotalSize)
+				t.Fatalf("partial folded walk result lost: state=%s size=%d", result.State, result.TotalSize)
 			}
 			if err := saveCacheToDisk(root, result); err != nil {
 				t.Fatal(err)
@@ -4169,26 +4610,26 @@ func TestUnavailableEntryCannotBeSelectedForDeletion(t *testing.T) {
 		{Name: "locked", Path: locked, IsDir: true, State: scanUnavailable},
 		{Name: "readable", Path: readable, Size: 4096},
 	}}
-	updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeySpace})
+	updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeySpace})
 	m = updated.(model)
-	if len(m.multiSelected) != 0 || !strings.Contains(m.View(), "locked") {
+	if len(m.multiSelected) != 0 || !strings.Contains(m.View().Content, "locked") {
 		t.Fatalf("unavailable entry was selected or hidden: %v", m.multiSelected)
 	}
-	updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	m = updated.(model)
 	if m.deleteConfirm || m.deleteTarget != nil {
 		t.Fatalf("unavailable entry reached delete confirmation: %+v", m.deleteTarget)
 	}
 	m.selected = 1
-	updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeySpace})
+	updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeySpace})
 	m = updated.(model)
 	m.selected = 0
-	updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeySpace})
+	updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeySpace})
 	m = updated.(model)
 	if len(m.multiSelected) != 1 || !m.multiSelected[readable] {
 		t.Fatalf("multi-select took the unavailable entry: %v", m.multiSelected)
 	}
-	updated, _ = m.updateKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	m = updated.(model)
 	if !m.deleteConfirm || m.deleteTarget == nil || m.deleteTarget.Path != readable {
 		t.Fatalf("readable selection lost its confirmation: %+v", m.deleteTarget)
@@ -4228,7 +4669,11 @@ func TestOldSchemaSizesAreRejectedByEveryLoader(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					entry := cacheEntry{TotalSize: 4096, TotalFiles: 1, ModTime: time.Now(), ScanTime: time.Now(), SchemaVersion: version}
+					directory, err := readDirectoryVersion(target)
+					if err != nil {
+						t.Fatal(err)
+					}
+					entry := cacheEntry{TotalSize: 4096, TotalFiles: 1, DirectoryID: directory.directoryIdentity, ModTime: directory.ModTime, ScanTime: time.Now(), SchemaVersion: version}
 					err = gob.NewEncoder(file).Encode(entry)
 					_ = file.Close()
 					if err != nil {
@@ -4406,35 +4851,35 @@ func TestTickLoopEntrypoints(t *testing.T) {
 		setup func(*model)
 		msg   tea.Msg
 	}{
-		{"overview refresh", func(m *model) { m.isOverview, m.path = true, "/" }, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}}},
-		{"directory refresh", func(m *model) {}, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}}},
-		{"return to pending overview", func(m *model) {}, tea.KeyMsg{Type: tea.KeyEsc}},
+		{"overview refresh", func(m *model) { m.isOverview, m.path = true, "/" }, tea.KeyPressMsg{Code: 'r', Text: "r"}},
+		{"directory refresh", func(m *model) {}, tea.KeyPressMsg{Code: 'r', Text: "r"}},
+		{"return to pending overview", func(m *model) {}, tea.KeyPressMsg{Code: tea.KeyEsc}},
 		{"return to full overview", func(m *model) {
 			m.isOverview, m.path = true, "/"
 			m.scheduleOverviewScans()
 			m.isOverview, m.path = false, "/fixture"
-		}, tea.KeyMsg{Type: tea.KeyEsc}},
+		}, tea.KeyPressMsg{Code: tea.KeyEsc}},
 		{"history overview", func(m *model) {
 			m.isOverview, m.path = true, "/"
 			m.scheduleOverviewScans()
 			m.history = []historyEntry{{Path: "/", IsOverview: true, Entries: m.entries}}
 			m.isOverview, m.path = false, "/fixture"
-		}, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}}},
+		}, tea.KeyPressMsg{Code: 'b', Text: "b"}},
 		{"stale history", func(m *model) {
 			m.history = []historyEntry{{Path: "/fixture/parent", NeedsRefresh: true}}
-		}, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}}},
-		{"enter directory", func(m *model) {}, tea.KeyMsg{Type: tea.KeyEnter}},
+		}, tea.KeyPressMsg{Code: 'b', Text: "b"}},
+		{"enter directory", func(m *model) {}, tea.KeyPressMsg{Code: tea.KeyEnter}},
 		{"enter stale directory", func(m *model) {
 			m.cache[m.entries[0].Path] = historyEntry{NeedsRefresh: true}
-		}, tea.KeyMsg{Type: tea.KeyEnter}},
+		}, tea.KeyPressMsg{Code: tea.KeyEnter}},
 		{"stale scan result", func(m *model) { m.liveScanID, m.path = 1, "/fixture" }, scanResultMsg{id: 1, path: "/fixture", stale: true}},
 		{"single delete", func(m *model) {
 			m.deleteConfirm, m.deleteTarget = true, &m.entries[0]
-		}, tea.KeyMsg{Type: tea.KeyEnter}},
+		}, tea.KeyPressMsg{Code: tea.KeyEnter}},
 		{"batch delete", func(m *model) {
 			m.deleteConfirm = true
 			m.multiSelected = map[string]bool{m.entries[0].Path: true, m.entries[1].Path: true}
-		}, tea.KeyMsg{Type: tea.KeyEnter}},
+		}, tea.KeyPressMsg{Code: tea.KeyEnter}},
 		{"scan after delete", func(m *model) { m.deleting = true }, deleteProgressMsg{done: true, path: "/fixture/removed"}},
 	}
 	for _, tc := range cases {
@@ -4472,12 +4917,12 @@ func TestTickLoopStopsAndRestarts(t *testing.T) {
 	if cmd != nil || m.tickRunning || m.spinner != 1 {
 		t.Fatal("idle tick must stop without advancing the spinner")
 	}
-	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	updated, cmd = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m = updated.(model)
 	if got := scheduledTickCount(t, cmd); got != 1 || !m.tickRunning {
 		t.Fatalf("restart: new ticks=%d running=%t; want one running loop", got, m.tickRunning)
 	}
-	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	updated, cmd = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m = updated.(model)
 	if got := scheduledTickCount(t, cmd); got != 0 || !m.tickRunning {
 		t.Fatalf("repeated refresh: extra ticks=%d running=%t", got, m.tickRunning)
@@ -4700,7 +5145,7 @@ func TestPrefetchHonorsSelectiveCacheWriteCancellation(t *testing.T) {
 func TestCompletedScanCacheWritesRemainCancelable(t *testing.T) {
 	for _, live := range []bool{true, false} {
 		t.Run(fmt.Sprintf("live=%t", live), func(t *testing.T) {
-			home := t.TempDir()
+			home := scanHome(t)
 			t.Setenv("HOME", home)
 			resetOverviewSnapshotForTest()
 			t.Cleanup(resetOverviewSnapshotForTest)
@@ -4755,7 +5200,7 @@ func TestDirectoryRefreshCancelsEarlierOverviewRequest(t *testing.T) {
 	}
 	// Enter the directory while overview messages are still pending, then refresh it.
 	m.path, m.isOverview = root, false
-	updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	updated, _ := m.updateKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m = updated.(model)
 	if oldPublication.ctx.Err() == nil {
 		t.Fatal("directory refresh left its overview request active")
@@ -4793,19 +5238,19 @@ func TestDeleteAfterRefreshCancelsLiveScanBeforeCacheInvalidation(t *testing.T) 
 	m.scanning = false
 	m.entries, m.entriesAll = []dirEntry{entry}, []dirEntry{entry}
 
-	updated, _ := m.updateKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	m = updated.(model)
 	if !m.deleteConfirm {
 		t.Fatal("delete confirmation was not reached")
 	}
-	updated, deleteCmd := m.updateKey(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, deleteCmd := m.updateKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(model)
 	if !m.deleting || deleteCmd == nil {
 		t.Fatal("confirmed delete was not scheduled")
 	}
 	// Keep the deletion command pending. Refresh is accepted during deletion;
 	// deliver its scan-start message without running either external command.
-	updated, refreshCmd := m.updateKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	updated, refreshCmd := m.updateKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	m = updated.(model)
 	if !m.deleting || !m.scanning || refreshCmd == nil {
 		t.Fatal("refresh during deletion was not scheduled")
@@ -4883,7 +5328,7 @@ func TestOverviewPartialMarkerSitsRightOfAlignedUnits(t *testing.T) {
 	}
 
 	unitColumn := map[string]int{}
-	for line := range strings.SplitSeq(ansi.Strip(m.View()), "\n") {
+	for line := range strings.SplitSeq(ansi.Strip(m.View().Content), "\n") {
 		for _, name := range []string{"User Library", "Applications"} {
 			if strings.Contains(line, name) {
 				// Display columns, not bytes: each bar block is a multibyte rune.
@@ -4892,7 +5337,7 @@ func TestOverviewPartialMarkerSitsRightOfAlignedUnits(t *testing.T) {
 		}
 	}
 	if len(unitColumn) != 2 || unitColumn["User Library"] != unitColumn["Applications"] {
-		t.Fatalf("partial and complete rows should share the unit column, got %v in:\n%s", unitColumn, ansi.Strip(m.View()))
+		t.Fatalf("partial and complete rows should share the unit column, got %v in:\n%s", unitColumn, ansi.Strip(m.View().Content))
 	}
 }
 
@@ -5096,7 +5541,7 @@ func TestLiveScanVariantsRejectSupersededStart(t *testing.T) {
 func TestCachedScanRejectsSupersededResult(t *testing.T) {
 	for _, warmed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("warmed=%t", warmed), func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
+			t.Setenv("HOME", scanHome(t))
 			root := t.TempDir()
 			result := scanResult{TotalSize: 42, TotalFiles: 1}
 			if err := saveCacheToDiskWithOptions(newScanPublication(context.Background(), nil), root, result, warmed); err != nil {
@@ -5117,5 +5562,232 @@ func TestCachedScanRejectsSupersededResult(t *testing.T) {
 				t.Fatal("cached result replaced the newer live scan")
 			}
 		})
+	}
+}
+
+// Siblings that share a long start must stay distinguishable on a narrow
+// terminal, so a row name keeps its tail rather than only its start.
+func TestNarrowRowsKeepTheTailOfLongSiblingNames(t *testing.T) {
+	names := []string{
+		"quarterly-financial-report-2023-final.xlsx",
+		"quarterly-financial-report-2024-final.xlsx",
+	}
+	m := model{
+		path:      filepath.Join(t.TempDir(), "docs"),
+		width:     70,
+		height:    30,
+		scanState: scanComplete,
+		totalSize: 2048,
+	}
+	for _, n := range names {
+		m.entries = append(m.entries, dirEntry{Name: n, Path: filepath.Join(m.path, n), Size: 1024, State: scanComplete})
+	}
+
+	view := ansi.Strip(m.View().Content)
+	for _, n := range names {
+		tail := n[len(n)-14:]
+		if rowContaining(view, tail) == "" {
+			t.Fatalf("no row keeps the tail %q of %q in:\n%s", tail, n, view)
+		}
+	}
+}
+
+func TestCursorNavigationSkipsHiddenEdgesAndStopsOnUnavailableRows(t *testing.T) {
+	t.Run("overview trailing and leading hidden rows are skipped without losing cursor", func(t *testing.T) {
+		entries := []dirEntry{
+			{Name: "Home", Path: "/Users/test", Size: 4096, IsDir: true, State: scanComplete},
+			{Name: "uv Cache", Path: "/Users/test/.cache/uv", Size: 0, IsDir: true, State: scanComplete},
+			{Name: "pip Cache", Path: "/Users/test/.cache/pip", Size: 0, IsDir: true, State: scanComplete},
+		}
+		m := model{
+			path:       "/",
+			isOverview: true,
+			width:      80,
+			height:     24,
+			entries:    entries,
+			totalSize:  4096,
+			scanState:  scanComplete,
+		}
+
+		updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyDown})
+		m = updated.(model)
+		if m.selected != 0 {
+			t.Fatalf("down at last visible row moved selection to %d, want 0", m.selected)
+		}
+		if !strings.Contains(ansi.Strip(m.View().Content), "▶") {
+			t.Fatalf("cursor marker disappeared from overview:\n%s", ansi.Strip(m.View().Content))
+		}
+
+		leadingHidden := model{
+			path:       "/",
+			isOverview: true,
+			width:      80,
+			height:     24,
+			selected:   1,
+			entries: []dirEntry{
+				{Name: "uv Cache", Path: "/Users/test/.cache/uv", Size: 0, IsDir: true, State: scanComplete},
+				{Name: "Home", Path: "/Users/test", Size: 4096, IsDir: true, State: scanComplete},
+			},
+			totalSize: 4096,
+			scanState: scanComplete,
+		}
+		updated, _ = leadingHidden.updateKey(tea.KeyPressMsg{Code: tea.KeyUp})
+		got := updated.(model)
+		if got.selected != 1 {
+			t.Fatalf("up at first visible row moved selection to %d, want 1", got.selected)
+		}
+	})
+
+	t.Run("overview cursor does not freeze sort when only hidden rows lie ahead", func(t *testing.T) {
+		m := model{
+			path:                "/",
+			isOverview:          true,
+			width:               80,
+			height:              24,
+			liveSortMode:        liveSortFreezeOnMove,
+			autoSortLiveEntries: true,
+			entries: []dirEntry{
+				{Name: "Home", Path: "/Users/test", Size: 4096, IsDir: true, State: scanComplete},
+				{Name: "uv Cache", Path: "/Users/test/.cache/uv", Size: 0, IsDir: true, State: scanComplete},
+			},
+		}
+		updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyDown})
+		m = updated.(model)
+		if m.selected != 0 || !m.autoSortLiveEntries {
+			t.Fatalf("got selected=%d autoSort=%t, want selected=0 autoSort=true", m.selected, m.autoSortLiveEntries)
+		}
+	})
+
+	t.Run("directory listing cursor reaches every rendered row, zero-byte ones included", func(t *testing.T) {
+		m := model{
+			path:   "/fixture",
+			width:  80,
+			height: 24,
+			entries: []dirEntry{
+				{Name: "active", Path: "/fixture/active", Size: 4096, IsDir: true, State: scanComplete},
+				{Name: "empty.log", Path: "/fixture/empty.log", Size: 0, State: scanComplete},
+				{Name: "notes", Path: "/fixture/notes", Size: 0, IsDir: true, State: scanComplete},
+			},
+		}
+		for want := 1; want <= 2; want++ {
+			updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyDown})
+			m = updated.(model)
+			if m.selected != want {
+				t.Fatalf("down landed on %d, want %d", m.selected, want)
+			}
+		}
+		if !strings.Contains(ansi.Strip(m.View().Content), "▶") {
+			t.Fatalf("cursor marker disappeared from the listing:\n%s", ansi.Strip(m.View().Content))
+		}
+		updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyUp})
+		if got := updated.(model).selected; got != 1 {
+			t.Fatalf("up landed on %d, want 1", got)
+		}
+	})
+
+	t.Run("scanUnavailable rows remain reachable by keyboard", func(t *testing.T) {
+		m := model{
+			path:   "/fixture",
+			width:  80,
+			height: 24,
+			entries: []dirEntry{
+				{Name: "top", Path: "/fixture/top", Size: 4096, IsDir: true, State: scanComplete},
+				{Name: "locked", Path: "/fixture/locked", Size: 0, IsDir: true, State: scanUnavailable},
+				{Name: "bottom", Path: "/fixture/bottom", Size: 1024, IsDir: true, State: scanComplete},
+			},
+		}
+
+		updated, _ := m.updateKey(tea.KeyPressMsg{Code: tea.KeyDown})
+		m = updated.(model)
+		if m.selected != 1 {
+			t.Fatalf("down from top landed on %d, want 1 (scanUnavailable)", m.selected)
+		}
+		updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyDown})
+		m = updated.(model)
+		if m.selected != 2 {
+			t.Fatalf("down from unavailable landed on %d, want 2", m.selected)
+		}
+		updated, _ = m.updateKey(tea.KeyPressMsg{Code: tea.KeyUp})
+		m = updated.(model)
+		if m.selected != 1 {
+			t.Fatalf("up from bottom landed on %d, want 1 (scanUnavailable)", m.selected)
+		}
+	})
+}
+
+func TestOverviewSelectionAvoidsHiddenRowsAndEnterIgnoresThem(t *testing.T) {
+	pub0 := newScanPublication(context.Background(), func() {})
+	pub1 := newScanPublication(context.Background(), func() {})
+	uvPath := "/Users/test/.cache/uv"
+	homePath := "/Users/test"
+
+	m := model{
+		path:       "/",
+		isOverview: true,
+		width:      80,
+		height:     24,
+		entries: []dirEntry{
+			{Name: "uv Cache", Path: uvPath, Size: -1, IsDir: true},
+			{Name: "Home", Path: homePath, Size: -1, IsDir: true},
+		},
+		overviewScanningSet: map[string]*scanPublication{
+			uvPath:   pub0,
+			homePath: pub1,
+		},
+	}
+
+	updated, _ := m.Update(overviewSizeMsg{
+		publication: pub0,
+		Path:        uvPath,
+		Index:       0,
+		Size:        0,
+	})
+	m = updated.(model)
+	if m.selected != 1 {
+		t.Fatalf("overview selection remained on hidden row 0, got %d, want 1", m.selected)
+	}
+
+	allHidden := model{
+		path:       "/",
+		isOverview: true,
+		width:      80,
+		height:     24,
+		entries: []dirEntry{
+			{Name: "uv Cache", Path: uvPath, Size: 0, IsDir: true, State: scanComplete},
+		},
+	}
+	entered, cmd := allHidden.updateKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	got := entered.(model)
+	if cmd != nil || !got.inOverviewMode() || got.path != "/" {
+		t.Fatalf("enter opened hidden overview row: cmd=%t overview=%t path=%s", cmd != nil, got.inOverviewMode(), got.path)
+	}
+}
+
+func TestDirectoryViewShowsHintsOnMediumWidth(t *testing.T) {
+	oldTime := time.Now().Add(-400 * 24 * time.Hour)
+	for _, width := range []int{90, 100} {
+		m := model{
+			path:      "/Users/test/project",
+			width:     width,
+			height:    24,
+			totalSize: 2000,
+			scanState: scanComplete,
+			entries: []dirEntry{
+				{Name: "node_modules", Path: "/Users/test/project/node_modules", Size: 1000, IsDir: true, State: scanComplete},
+				{Name: "very-long-archive-directory-name-for-layout-check", Path: "/Users/test/project/archive", Size: 1000, IsDir: true, LastAccess: oldTime, State: scanComplete},
+			},
+		}
+		out := m.View().Content
+		if !strings.Contains(out, "🧹") {
+			t.Fatalf("width=%d missing cleanable hint 🧹:\n%s", width, out)
+		}
+		if !strings.Contains(out, ">1yr") {
+			t.Fatalf("width=%d missing unused hint >1yr:\n%s", width, out)
+		}
+		for line := range strings.SplitSeq(out, "\n") {
+			if w := displayWidth(line); w > width {
+				t.Fatalf("width=%d line exceeds width (%d > %d): %q", width, w, width, line)
+			}
+		}
 	}
 }

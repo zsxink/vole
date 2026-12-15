@@ -14,6 +14,44 @@ import (
 	gopsutilnet "github.com/shirou/gopsutil/v4/net"
 )
 
+func TestDesktopPowerRefreshKeepsRegistryFallback(t *testing.T) {
+	thermal := parseAppleSmartBatteryThermal(`"BatteryInstalled" = No
+"PowerTelemetryData" = {"SystemPowerIn"=0,"SystemVoltageIn"=12000,"SystemCurrentIn"=2000}`)
+	c := &Collector{hasEnrichment: true, enrichment: snapshotEnrichment{thermal: thermal}}
+	for _, tc := range []struct{ live, want float64 }{
+		{44.819445, 44.819445}, {58.125, 58.125}, {0, 24}, {35.75, 35.75},
+	} {
+		c.readDesktopPower = func() float64 { return tc.live }
+		var snapshot MetricsSnapshot
+		c.applyEnrichment(&snapshot, false)
+		if got := snapshot.Thermal.SystemPower; got != tc.want {
+			t.Errorf("sample %v W: got %v W, want %v W", tc.live, got, tc.want)
+		}
+	}
+}
+
+func TestPowerRefreshPreservesReportedAndBatteryReadings(t *testing.T) {
+	for _, tc := range []struct {
+		battery, telemetry string
+		want               float64
+	}{
+		{`"BatteryInstalled" = No`, `"SystemPowerIn"=19967`, 19.967},
+		{`"BatteryInstalled" = Yes`, `"SystemVoltageIn"=12000,"SystemCurrentIn"=2000`, 24},
+		{"", `"SystemVoltageIn"=12000,"SystemCurrentIn"=2000`, 24},
+	} {
+		thermal := parseAppleSmartBatteryThermal(tc.battery + "\n" + `"PowerTelemetryData" = {` + tc.telemetry + "}")
+		c := &Collector{
+			hasEnrichment: true, enrichment: snapshotEnrichment{thermal: thermal},
+			readDesktopPower: func() float64 { return 90 },
+		}
+		var snapshot MetricsSnapshot
+		c.applyEnrichment(&snapshot, false)
+		if got := snapshot.Thermal.SystemPower; got != tc.want {
+			t.Errorf("battery %q, telemetry %q: got %v W, want %v W", tc.battery, tc.telemetry, got, tc.want)
+		}
+	}
+}
+
 func TestCollectFastAvoidsExternalCommands(t *testing.T) {
 	origRunCmd := runCmd
 	origCommandExists := commandExists
@@ -47,6 +85,7 @@ func TestCollectFastAvoidsExternalCommands(t *testing.T) {
 			Path:        path,
 			Fstype:      "apfs",
 			Total:       2 * 1024 * 1024 * 1024,
+			Free:        1024 * 1024 * 1024,
 			Used:        1024 * 1024 * 1024,
 			UsedPercent: 50,
 		}, nil
@@ -88,6 +127,7 @@ func TestCollectProcessesKeepsLiveProcessesWithCachedEnrichment(t *testing.T) {
 			Path:        path,
 			Fstype:      "apfs",
 			Total:       2 * 1024 * 1024 * 1024,
+			Free:        1024 * 1024 * 1024,
 			Used:        1024 * 1024 * 1024,
 			UsedPercent: 50,
 		}, nil
@@ -261,7 +301,7 @@ func TestCollectFullKeepsCachedProcessSummaryWhenProcessCollectionFails(t *testi
 
 func TestFullCollectionPublishesIndependentEnrichment(t *testing.T) {
 	if runtime.GOOS != "darwin" {
-		t.Skip("memory_pressure is a macOS probe")
+		t.Skip("memory pressure is a macOS probe")
 	}
 	for _, failure := range []string{"error", "panic"} {
 		t.Run(failure, func(t *testing.T) {
@@ -275,10 +315,10 @@ func TestFullCollectionPublishesIndependentEnrichment(t *testing.T) {
 				collectProcessesFunc = origProcesses
 			})
 
-			pressure, total, failDisk := "normal", uint64(2<<30), false
-			runCmd = func(_ context.Context, name string, _ ...string) (string, error) {
-				if name == "memory_pressure" {
-					return pressure, nil
+			level, total, failDisk := "1", uint64(2<<30), false
+			runCmd = func(_ context.Context, name string, args ...string) (string, error) {
+				if name == "/usr/sbin/sysctl" && strings.Join(args, " ") == "-n kern.memorystatus_vm_pressure_level" {
+					return level + "\n", nil
 				}
 				return "", errors.New("optional metric unavailable")
 			}
@@ -314,7 +354,7 @@ func TestFullCollectionPublishesIndependentEnrichment(t *testing.T) {
 			// Published slices must not share ownership with the cache.
 			first.Disks[0].Total = 1
 
-			pressure, failDisk = "warn", true
+			level, failDisk = "2", true
 			for _, collect := range []func() (MetricsSnapshot, error){collector.Collect, collector.CollectProcesses, collector.CollectFast} {
 				snapshot, err := collect()
 				if err == nil || !strings.Contains(err.Error(), "disk probe failed") {
@@ -323,7 +363,7 @@ func TestFullCollectionPublishesIndependentEnrichment(t *testing.T) {
 				assertMetrics(snapshot, "warn", 2<<30)
 			}
 
-			pressure, total, failDisk = "normal", 4<<30, false
+			level, total, failDisk = "1", 4<<30, false
 			for _, collect := range []func() (MetricsSnapshot, error){collector.Collect, collector.CollectProcesses, collector.CollectFast} {
 				snapshot, err := collect()
 				if err != nil {

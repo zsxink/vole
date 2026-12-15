@@ -5,10 +5,10 @@ Vole 打包时从这里编译 Mole 的 `analyze`（磁盘分析）和 `status`�
 | 项 | 值 |
 |---|---|
 | 上游 | https://github.com/tw93/Mole |
-| 版本 | 1.69.0 |
-| commit | 6d1af75f5066b3f0fc1e8951235cda5e0841df78 |
+| 版本 | 1.77.0 |
+| commit | 93c4541fecc7d2e0f1e4c590498de37b84ad42aa |
 | 许可证 | GPL-3.0（见本目录 `LICENSE`） |
-| 复制日期 | 2026-11-10 |
+| 复制日期 | 2026-12-15 |
 
 ## 复制了哪些
 

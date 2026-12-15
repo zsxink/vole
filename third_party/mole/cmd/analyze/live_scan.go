@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 var nextLiveScanID atomic.Int64
@@ -137,7 +137,11 @@ func startLiveScanCmd(id int64, path string, publication *scanPublication, files
 }
 
 func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, []liveScanTarget, error) {
-	children, err := os.ReadDir(root)
+	directory, err := readDirectoryVersion(root)
+	if err != nil {
+		return scanResult{}, nil, err
+	}
+	children, err := readScanDir(root)
 	if err != nil {
 		return scanResult{}, nil, err
 	}
@@ -148,6 +152,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 	isRootDir := root == "/"
 	home := os.Getenv("HOME")
 	isHomeDir := home != "" && root == home
+	rootDevice := scanDeviceOf(root)
 
 	entries := make([]dirEntry, 0, len(children))
 	targets := make([]liveScanTarget, 0, len(children))
@@ -156,9 +161,11 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 	var totalFiles int64
 	state := scanComplete
 	transient := false
-	dedupedFile := false
+	hasSharedFile := false
+	var hasOverviewIgnoredDirs bool
 
-	for _, child := range children {
+	for i := range children {
+		child := &children[i]
 		fullPath := filepath.Join(root, child.Name())
 
 		if child.Type()&fs.ModeSymlink != 0 {
@@ -167,29 +174,43 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 			if err == nil && targetInfo.IsDir() {
 				isDir = true
 			}
-			info, err := child.Info()
+			size, lastAccess, err := child.actualSize(fullPath)
 			if err != nil {
 				state = scanPartial
 				transient = transient || isTransientFailure(err)
 				continue
 			}
-			size := getActualFileSize(fullPath, info)
 			totalSize += size
 			entries = append(entries, dirEntry{
 				Name:       child.Name() + " →",
 				Path:       fullPath,
 				Size:       size,
 				IsDir:      isDir,
-				LastAccess: getLastAccessTimeFromInfo(info),
+				LastAccess: lastAccess,
 			})
 			continue
 		}
 
 		if child.IsDir() {
+			hasOverviewIgnoredDirs = hasOverviewIgnoredDirs || overviewDuIgnoreNames[child.Name()]
 			if defaultSkipDirs[child.Name()] {
 				continue
 			}
 			if isRootDir && skipSystemDirs[child.Name()] {
+				continue
+			}
+
+			// A mounted volume keeps its row but is not queued: scanning it
+			// as its own target would measure it from its own device (#1979).
+			if rootDevice.isScanEntryMountPoint(fullPath, child) {
+				entries = append(entries, dirEntry{
+					Name:    child.Name(),
+					Path:    fullPath,
+					Size:    0,
+					State:   scanComplete,
+					IsDir:   true,
+					IsMount: true,
+				})
 				continue
 			}
 
@@ -214,14 +235,13 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 			continue
 		}
 
-		info, err := child.Info()
+		size, attribution, lastAccess, err := child.countableSize(fullPath, &limiter.seen)
 		if err != nil {
 			state = scanPartial
 			transient = transient || isTransientFailure(err)
 			continue
 		}
-		size, deduped := countableFileSize(fullPath, info, &limiter.seen)
-		dedupedFile = dedupedFile || deduped
+		hasSharedFile = hasSharedFile || attribution != fileSizeIndependent
 		totalSize += size
 		totalFiles++
 		entries = append(entries, dirEntry{
@@ -229,7 +249,7 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 			Path:       fullPath,
 			Size:       size,
 			IsDir:      false,
-			LastAccess: getLastAccessTimeFromInfo(info),
+			LastAccess: lastAccess,
 		})
 		if !shouldSkipFileForLargeTracking(fullPath) && size >= largeFileWarmupMinSize {
 			largeFiles = append(largeFiles, fileEntry{Name: child.Name(), Path: fullPath, Size: size})
@@ -238,7 +258,17 @@ func readLiveScanInitialEntries(root string, limiter *scanLimiter) (scanResult, 
 
 	sortDirEntriesBySize(entries)
 	largeFiles = topLargeFiles(largeFiles)
-	return scanResult{Entries: entries, TotalSize: totalSize, TotalFiles: totalFiles, LargeFiles: largeFiles, State: state, transientFailure: transient, dedupedHardlink: dedupedFile}, targets, nil
+	return scanResult{
+		directory:              directory,
+		Entries:                entries,
+		TotalSize:              totalSize,
+		TotalFiles:             totalFiles,
+		LargeFiles:             largeFiles,
+		State:                  state,
+		transientFailure:       transient,
+		hasSharedFiles:         hasSharedFile,
+		hasOverviewIgnoredDirs: hasOverviewIgnoredDirs,
+	}, targets, nil
 }
 
 func runLiveScan(
@@ -270,8 +300,8 @@ func runLiveScan(
 	largeFilesDone := make(chan []fileEntry, 1)
 	go collectLiveLargeFiles(initial.LargeFiles, largeFileChan, &largeFileMinSize, largeFilesDone)
 
-	var dedupedHardlink atomic.Bool
-	dedupedHardlink.Store(initial.dedupedHardlink)
+	var hasSharedFiles atomic.Bool
+	hasSharedFiles.Store(initial.hasSharedFiles)
 	var incomplete atomic.Bool
 	var transient atomic.Bool
 	incomplete.Store(initial.State != scanComplete)
@@ -324,8 +354,8 @@ func runLiveScan(
 			if result.TotalFiles > 0 {
 				totalFiles.Add(result.TotalFiles)
 			}
-			if result.dedupedHardlink {
-				dedupedHardlink.Store(true)
+			if result.hasSharedFiles {
+				hasSharedFiles.Store(true)
 			}
 			atomic.AddInt64(dirsScanned, 1)
 			if result.TotalFiles > 0 {
@@ -376,13 +406,15 @@ func runLiveScan(
 		state = scanPartial
 	}
 	result := scanResult{
-		State:            state,
-		Entries:          finalEntries,
-		LargeFiles:       largeFiles,
-		TotalSize:        totalSize.Load(),
-		TotalFiles:       totalFiles.Load(),
-		dedupedHardlink:  dedupedHardlink.Load(),
-		transientFailure: transient.Load(),
+		directory:              initial.directory,
+		State:                  state,
+		Entries:                finalEntries,
+		LargeFiles:             largeFiles,
+		TotalSize:              totalSize.Load(),
+		TotalFiles:             totalFiles.Load(),
+		hasOverviewIgnoredDirs: initial.hasOverviewIgnoredDirs,
+		hasSharedFiles:         hasSharedFiles.Load(),
+		transientFailure:       transient.Load(),
 	}
 
 	stream.publish(liveScanEventMsg{id: id, path: root, kind: liveScanComplete, result: result})
@@ -455,24 +487,22 @@ func scanLiveTarget(ctx context.Context, target liveScanTarget, largeFileChan ch
 	switch target.kind {
 	case liveScanTargetHomeLibrary:
 		if cachePolicy == scanCacheReuse {
-			if cached, state, err := loadStoredOverviewMeasurement(target.path); err == nil && cached > 0 {
+			if cached, state, err := loadUnfilteredOverviewMeasurement(target.path); err == nil && cached > 0 {
 				return scanResult{TotalSize: cached, State: state}, nil
 			}
 		}
 	case liveScanTargetFoldedDirectory:
-		size, err := getDirectorySizeFromDuWithLimiter(ctx, target.path, limiter)
+		folded, err := measureFoldedDirWithLimiter(ctx, target.path, limiter, filesScanned, dirsScanned, bytesScanned, currentPath)
 		if ctx.Err() != nil {
 			return scanResult{}, ctx.Err()
 		}
-		if size <= 0 && err != nil {
-			size, err = calculateDirSizeFastWithLimiter(ctx, target.path, limiter, filesScanned, dirsScanned, bytesScanned, currentPath)
-		} else {
-			atomic.AddInt64(bytesScanned, size)
-		}
-		if ctx.Err() != nil {
-			return scanResult{}, ctx.Err()
-		}
-		return scanResult{TotalSize: size, State: measurementState(size, err), transientFailure: isTransientFailure(err)}, nil
+		return scanResult{
+			TotalSize:        folded.size,
+			TotalFiles:       folded.files,
+			State:            measurementState(folded.size, err),
+			hasSharedFiles:   folded.hasShared,
+			transientFailure: isTransientFailure(err),
+		}, nil
 	}
 
 	if err := ctx.Err(); err != nil {

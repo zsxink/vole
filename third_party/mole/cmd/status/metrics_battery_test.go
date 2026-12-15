@@ -6,6 +6,8 @@ import (
 	"math"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -235,6 +237,51 @@ func TestParseAppleSmartBatteryThermalDerivesBatteryWattsFromVoltageAndAmperage(
 	}
 }
 
+// Mac Studio (Mac17,15, macOS 27.2.1) has no battery and its telemetry reports
+// SystemPowerIn = 0 while the DC input voltage and current are live.
+func TestParseAppleSmartBatteryThermalDerivesSystemPowerFromInputWhenSystemPowerInIsZero(t *testing.T) {
+	out := `
+      "BatteryInstalled" = No
+      "AdapterDetails" = {"FamilyCode"=0}
+      "PowerTelemetryData" = {"SystemPowerInAccumulatorCount"=0,"SystemLoad"=0,"SystemCurrentIn"=1468,"SystemVoltageIn"=12050,"SystemPowerIn"=0,"BatteryPower"=0}
+      "Voltage" = 0
+      "Amperage" = 0
+`
+
+	thermal := parseAppleSmartBatteryThermal(out)
+
+	if math.Abs(thermal.SystemPower-17.6894) > 0.001 {
+		t.Fatalf("expected system power 17.689W from 12050mV x 1468mA, got %v", thermal.SystemPower)
+	}
+	if thermal.BatteryPower != 0 {
+		t.Fatalf("expected no battery power without a battery, got %v", thermal.BatteryPower)
+	}
+}
+
+func TestParseAppleSmartBatteryThermalPrefersReportedSystemPowerIn(t *testing.T) {
+	out := `
+      "PowerTelemetryData" = {"SystemCurrentIn"=1000,"SystemVoltageIn"=20000,"SystemPowerIn"=19967}
+`
+
+	thermal := parseAppleSmartBatteryThermal(out)
+
+	if math.Abs(thermal.SystemPower-19.967) > 0.001 {
+		t.Fatalf("expected reported system power 19.967W, got %v", thermal.SystemPower)
+	}
+}
+
+func TestParseAppleSmartBatteryThermalLeavesSystemPowerUnsetWithoutInputCurrent(t *testing.T) {
+	out := `
+      "PowerTelemetryData" = {"SystemCurrentIn"=0,"SystemVoltageIn"=12050,"SystemPowerIn"=0}
+`
+
+	thermal := parseAppleSmartBatteryThermal(out)
+
+	if thermal.SystemPower != 0 {
+		t.Fatalf("expected system power to stay unset, got %v", thermal.SystemPower)
+	}
+}
+
 func TestParseAppleSmartBatteryThermalIgnoresRawAdapterWatts(t *testing.T) {
 	out := `
   | |   "AppleRawAdapterDetails" = {"Watts" = 140}
@@ -350,5 +397,52 @@ func TestCollectThermalSkipsBatteryPackWhenTopLevelHasTemperature(t *testing.T) 
 	}
 	if math.Abs(thermal.BatteryTemp-30.55) > 0.001 {
 		t.Fatalf("expected the top-level 30.55, got %v", thermal.BatteryTemp)
+	}
+}
+
+func TestSharedSmartBatteryReaderRunsIoregOnce(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin only")
+	}
+	origRunCmd, origCommandExists := runCmd, commandExists
+	t.Cleanup(func() {
+		runCmd, commandExists = origRunCmd, origCommandExists
+	})
+	commandExists = func(name string) bool {
+		return name == "pmset" || name == "ioreg"
+	}
+	var ioregCalls atomic.Int64
+	runCmd = func(_ context.Context, name string, args ...string) (string, error) {
+		if name == "ioreg" && len(args) >= 2 && args[0] == "-rn" && args[1] == "AppleSmartBattery" {
+			ioregCalls.Add(1)
+			return "  | |   \"Temperature\" = 3055\n  | |   \"CycleCount\" = 12\n  | |   \"SystemPowerIn\" = 19967\n", nil
+		}
+		if name == "pmset" {
+			return "-InternalBattery-0 (id=1234567)\t85%; discharging; 4:30 remaining present: true\n", nil
+		}
+		return "", nil
+	}
+
+	sb := &smartBatteryReader{}
+	var wg sync.WaitGroup
+	var battErr error
+	wg.Go(func() {
+		_, battErr = collectBatteriesWith(sb)
+	})
+	wg.Go(func() {
+		_ = collectThermalWith(sb)
+	})
+	wg.Wait()
+	if battErr != nil {
+		t.Fatalf("collectBatteriesWith: %v", battErr)
+	}
+	if got := ioregCalls.Load(); got != 1 {
+		t.Fatalf("shared reader expected 1 ioreg call, got %d", got)
+	}
+
+	before := ioregCalls.Load()
+	_ = collectThermalWith(nil)
+	if got := ioregCalls.Load(); got != before+1 {
+		t.Fatalf("nil reader should call ioreg once more, before=%d after=%d", before, got)
 	}
 }

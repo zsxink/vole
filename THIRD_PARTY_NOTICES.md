@@ -11,12 +11,12 @@ Vole.app 内的 `Contents/Resources/analyze` 和 `Contents/Resources/status` 分
 
 - 上游项目：tw93/Mole
 - 源码地址：https://github.com/tw93/Mole
-- 对应版本：1.69.0
-- 对应 commit：6d1af75f5066b3f0fc1e8951235cda5e0841df78
+- 对应版本：1.77.0
+- 对应 commit：93c4541fecc7d2e0f1e4c590498de37b84ad42aa
 - **对应源码随 Vole 仓库提供**：`third_party/mole/`（`cmd/analyze`、`cmd/status`、`internal/units`、`go.mod`、`go.sum`、`LICENSE`），
   与上游该 commit 逐字节相同、未修改，来源说明见 `third_party/mole/VOLE_SOURCE.md`。上游对应目录：
-  - https://github.com/tw93/Mole/tree/6d1af75f5066b3f0fc1e8951235cda5e0841df78/cmd/analyze
-  - https://github.com/tw93/Mole/tree/6d1af75f5066b3f0fc1e8951235cda5e0841df78/cmd/status
+  - https://github.com/tw93/Mole/tree/93c4541fecc7d2e0f1e4c590498de37b84ad42aa/cmd/analyze
+  - https://github.com/tw93/Mole/tree/93c4541fecc7d2e0f1e4c590498de37b84ad42aa/cmd/status
 - 构建方式：`scripts/build-mole.sh analyze`、`scripts/build-mole.sh status`（在 `third_party/mole/` 里执行
   `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" ./cmd/<命令>`）；`scripts/package.sh` 打包时自动调用
 - 许可：GNU General Public License v3.0，全文见 `licenses/mole-GPL-3.0.txt`（与 `third_party/mole/LICENSE` 相同）
