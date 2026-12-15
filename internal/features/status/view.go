@@ -160,8 +160,8 @@ func (m *Module) batteryCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 		b = &s.Batteries[0]
 	}
 	tag := ""
-	if b != nil && b.Capacity > 0 {
-		tag = fmt.Sprintf(i18n.T("健康 %d%%"), b.Capacity)
+	if s.Thermal.BatteryTemp > 0 {
+		tag = fmt.Sprintf("%.0f°C", s.Thermal.BatteryTemp)
 	}
 	ui2.Card(c, t, ui2.Large, "battery", ui2.BatteryIcon, i18n.T("电池"), tag, 1.45, func() {
 		if b == nil {
@@ -178,11 +178,11 @@ func (m *Module) batteryCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Gap(8).Children(func() {
 				ui2.Value(c, t, ui2.Large, fmt.Sprintf("%.0f", b.Percent), "%", ui2.BatteryState(b))
 				ui.Spacer(c)
-				temp := ""
-				if s.Thermal.BatteryTemp > 0 {
-					temp = fmt.Sprintf("%.0f°C", s.Thermal.BatteryTemp)
+				health := ""
+				if b.Capacity > 0 {
+					health = fmt.Sprintf(i18n.T("健康 %d%%"), b.Capacity)
 				}
-				ui2.Footer(c, t, fmt.Sprintf(i18n.T("%d 次循环"), b.Cycles), temp, ui2.BatteryHealth(b.Health))
+				ui2.Footer(c, t, fmt.Sprintf(i18n.T("%d 次循环"), b.Cycles), health, ui2.BatteryHealth(b.Health))
 			})
 			pct := b.Percent
 			ui.Box(c).Size(44, 44).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) { ui2.Ring(p, r, pct/100, ui2.Green) })

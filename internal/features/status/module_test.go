@@ -210,10 +210,10 @@ func TestFramesFillCardsProgressively(t *testing.T) {
 	// 完整帧：电池、GPU 到齐；进程表来自 Vole 自己的采集；拿不到的值显示「—」，不显示 0
 	h.push(step{snap: fullFrame()}, 1)
 	h.pushProcs(sampleProcs(50))
-	h.want("69", "良好", "CPU 负载偏高，磁盘快满了", "44", "可用 1:03", "健康 81%", "327 次循环 · 31°C · 状况 Good",
+	h.want("69", "良好", "CPU 负载偏高，磁盘快满了", "44", "可用 1:03", "31°C", "327 次循环 · 健康 81% · 状况 Good",
 		"读不到 GPU 占用", "没有读到风扇转速", "Apple M1 Pro", "压力 正常",
 		"replayd")
-	h.wantNot("采集中…", "0 RPM", "0°C")
+	h.wantNot("采集中…", "0 RPM", "0°C", "327 次循环 · 31°C · 状况 Good")
 	h.snapshot("03-full")
 }
 
