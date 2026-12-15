@@ -3,6 +3,7 @@
 package hw
 
 import (
+	"math"
 	"os"
 	"testing"
 )
@@ -19,6 +20,22 @@ func TestDecodeFanRPM(t *testing.T) {
 	}
 	if _, ok := decodeFanRPM(0x75693820, []byte{0x00}); ok {
 		t.Fatal("ui8 不应被当成转速")
+	}
+}
+
+func TestDecodePower(t *testing.T) {
+	// 'flt ' + little-endian float32，来自 PSTR 的实测值 11.368 W。
+	if got, ok := decodePower(0x666c7420, []byte{0x11, 0xe3, 0x35, 0x41}); !ok || math.Abs(got-11.368) > 0.01 {
+		t.Fatalf("flt 解码 = %v, %v; want 11.368, true", got, ok)
+	}
+	if _, ok := decodePower(0x75693820, []byte{0x0b}); ok {
+		t.Fatal("ui8 不应被当成功耗")
+	}
+	if _, ok := decodePower(0x666c7420, []byte{0x00, 0x00, 0xc0, 0x7f}); ok {
+		t.Fatal("NaN 不应被当成功耗")
+	}
+	if _, ok := decodePower(0x666c7420, []byte{0x00, 0x00, 0xfa, 0x44}); ok {
+		t.Fatal("超范围功耗不应通过")
 	}
 }
 
@@ -49,5 +66,8 @@ func TestReadHardware(t *testing.T) {
 	}
 	if r.GPUTemp < 1 || r.GPUTemp > 125 {
 		t.Fatalf("GPU 温度不合法：%+v", r)
+	}
+	if !validPower(r.Power) {
+		t.Fatalf("功耗不合法：%+v", r)
 	}
 }

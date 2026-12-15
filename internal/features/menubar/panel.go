@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // Package menubar 是菜单栏快捷面板：点菜单栏的田鼠图标弹出，布局参照 Mole app 的菜单栏面板：
-// 头部健康分和机器信息、CPU / 内存 / 磁盘 / 网络四张卡、电池、高占用进程，底部一排快捷按钮和「清理观察」。
+// 头部健康分和机器信息、CPU / GPU / 内存 / 磁盘 / 网络 / 电池六张卡、高占用进程，底部一排快捷按钮和「清理观察」。
 // 卡片和图表跟状态 tab 共用 features/statusui；数据全部来自 core/status（和状态 tab 共用一个采集进程），
 // 只在面板打开时采集，关上就停。状态只在主线程读写。
 package menubar
@@ -53,7 +53,6 @@ const (
 	gap      = 10 // 段与段的间距
 	headH    = 66 // 健康分一行 + 标签一行
 	cardH    = 122
-	batteryH = 92
 	procRowH = 26
 	procsH   = 12*2 + 18 + 6 + procRowH*topN // 标题行 + 3 行
 	buttonH  = kit.ControlL
@@ -171,10 +170,7 @@ func (p *Panel) showBattery() bool {
 
 // Height 是面板现在该有的高度（pt）：外壳在每次更新后按它调面板大小。
 func (p *Panel) Height() int {
-	h := pad*2 + headH + gap + cardH + gap + cardH + gap + procsH + gap + toolsH
-	if p.showBattery() {
-		h += gap + batteryH
-	}
+	h := pad*2 + headH + gap + cardH + gap + cardH + gap + cardH + gap + procsH + gap + toolsH
 	if p.freed.Times > 0 {
 		h += observeH
 	}
@@ -210,15 +206,18 @@ func (p *Panel) View(c *ui.Context) {
 		p.header(c, t, &s)
 		ui.Row(c.Key("row1")).FillWidth().Height(cardH).Shrink(0).Gap(gap).Children(func() {
 			p.cpuCard(c, t, &s)
-			p.memCard(c, t, &s)
+			p.gpuCard(c, t, &s)
 		})
 		ui.Row(c.Key("row2")).FillWidth().Height(cardH).Shrink(0).Gap(gap).Children(func() {
+			p.memCard(c, t, &s)
 			p.diskCard(c, t, &s)
-			p.netCard(c, t, &s)
 		})
-		if p.showBattery() {
-			ui.Row(c.Key("row3")).FillWidth().Height(batteryH).Shrink(0).Children(func() { p.batteryCard(c, t, &s) })
-		}
+		ui.Row(c.Key("row3")).FillWidth().Height(cardH).Shrink(0).Gap(gap).Children(func() {
+			p.netCard(c, t, &s)
+			if p.showBattery() {
+				p.batteryCard(c, t, &s)
+			}
+		})
 		p.procs(c, t, &s)
 		p.tools(c, t)
 	})
@@ -296,7 +295,7 @@ func tags(s *core.Snapshot) []string {
 	return out
 }
 
-// ── 四张卡 ──
+// ── 卡片 ──
 
 func (p *Panel) cpuCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 	ui2.Card(c, t, ui2.Compact, "cpu", ui2.CPUIcon, "CPU", ui2.TempTag(s.Thermal.CPUTemp), 1, func() {
@@ -308,6 +307,37 @@ func (p *Panel) cpuCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 		cores := s.CPU.PerCore
 		ui2.Chart(c, func(pt *ui.Painter, r ui.Rect) { ui2.Bars(pt, r, cores, ui2.Green) })
 		ui2.Footer(c, t, busyText(s.CPU), fmt.Sprintf(i18n.T("负载 %.1f/%d"), s.CPU.Load1, s.CPU.Cores))
+	})
+}
+
+func (p *Panel) gpuCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
+	var g *core.GPU
+	if len(s.GPUs) > 0 {
+		g = &s.GPUs[0]
+	}
+	ui2.Card(c, t, ui2.Compact, "gpu", ui2.GPUIcon, "GPU", ui2.TempTag(s.Thermal.GPUTemp), 1, func() {
+		switch {
+		case p.snap == nil:
+			waitingBody(c, t)
+			return
+		case g == nil:
+			ui2.Value(c, t, ui2.Compact, ui2.Dash, "", "")
+			ui2.Note(c, t, i18n.T("没有读到 GPU"))
+		case g.Usage < 0:
+			ui2.Value(c, t, ui2.Compact, ui2.Dash, "%", "")
+			ui2.Note(c, t, i18n.T("读不到 GPU 占用"))
+		default:
+			ui2.Value(c, t, ui2.Compact, fmt.Sprintf("%.0f", g.Usage), "%", "")
+			ui2.Chart(c, func(pt *ui.Painter, r ui.Rect) { ui2.Meter(pt, r, g.Usage/100, ui2.Orange) })
+		}
+		if g == nil {
+			return
+		}
+		cores := ""
+		if g.Cores > 0 {
+			cores = fmt.Sprintf(i18n.T("%d GPU 核"), g.Cores)
+		}
+		ui2.Footer(c, t, cores)
 	})
 }
 
@@ -345,11 +375,12 @@ func (p *Panel) diskCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 		return
 	}
 	d := s.Disks[0]
-	ui2.Card(c, t, ui2.Compact, "disk", ui2.DiskIcon, i18n.T("磁盘"), kit.HumanSize(int64(d.Total)), 1, func() {
+	ui2.Card(c, t, ui2.Compact, "disk", ui2.DiskIcon, i18n.T("磁盘"), ui2.TempTag(s.Thermal.DiskTemp), 1, func() {
 		ui2.Value(c, t, ui2.Compact, fmt.Sprintf("%.0f", d.UsedPercent), "%", "")
 		frac := d.UsedPercent / 100
 		ui2.Chart(c, func(pt *ui.Painter, r ui.Rect) { ui2.UsageBar(pt, r, frac) })
 		ui2.Footer(c, t, i18n.T("可用 ")+kit.HumanSize(int64(d.Total-min(d.Used, d.Total))))
+		ui2.Footer(c, t, i18n.T("总容量 ")+kit.HumanSize(int64(d.Total)))
 	})
 }
 
@@ -407,8 +438,7 @@ func waitingBody(c *ui.Context, t kit.Theme) {
 	ui2.Note(c, t, ui2.Waiting)
 }
 
-// batteryCard：电量、剩余时间或充电状态、此刻 CPU 最高的进程，右边一个电量环。
-// Mole 写「最大消耗」；status 不给耗电数据，这里如实写成 CPU 最高的进程。
+// batteryCard：电量、剩余时间或充电状态，右边一个电量环。
 func (p *Panel) batteryCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 	var b *core.Battery
 	if len(s.Batteries) > 0 {
@@ -423,18 +453,17 @@ func (p *Panel) batteryCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 			waitingBody(c, t)
 			return
 		}
-		ui.Row(c).Grow(1).FillWidth().MinHeight(0).Gap(12).Children(func() {
+		ui.Row(c).Grow(1).FillWidth().MinHeight(0).Gap(10).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Gap(6).Children(func() {
-				ui2.Value(c, t, ui2.Compact, fmt.Sprintf("%.0f", b.Percent), "%", ui2.BatteryState(b))
+				ui2.Value(c, t, ui2.Compact, fmt.Sprintf("%.0f", b.Percent), "%", "")
 				ui.Spacer(c)
-				top := ""
-				if procs := topProcs(s.TopProcs, 1); len(procs) > 0 {
-					top = fmt.Sprintf(i18n.T("CPU 最高 %s %.1f%%"), procs[0].Name, procs[0].CPU)
+				ui2.Footer(c, t, ui2.BatteryState(b))
+				if power := ui2.PowerText(s.Thermal.SystemPower); power != "" {
+					ui2.Footer(c, t, power)
 				}
-				ui2.Footer(c, t, top)
 			})
 			pct := b.Percent
-			ui.Box(c).Size(44, 44).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) { ui2.Ring(pt, r, pct/100, ui2.Green) })
+			ui.Box(c).Size(36, 36).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) { ui2.Ring(pt, r, pct/100, ui2.Green) })
 		})
 	})
 }

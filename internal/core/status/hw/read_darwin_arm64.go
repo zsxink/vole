@@ -271,6 +271,26 @@ func readGPUTemp() (float64, bool) {
 	return maxTemp, true
 }
 
+// readPower 读 SMC PSTR（整机功耗，瓦）。实测随 CPU 负载从约 7 W 升到 24 W。
+func readPower() (float64, bool) {
+	dataType, data, ok := smcRead(keyUint32("PSTR"))
+	if !ok {
+		return 0, false
+	}
+	return decodePower(dataType, data)
+}
+
+func decodePower(dataType uint32, data []byte) (float64, bool) {
+	if dataType != 0x666c7420 || len(data) < 4 { // 'flt '
+		return 0, false
+	}
+	v := float64(math.Float32frombits(binary.LittleEndian.Uint32(data[:4])))
+	if math.IsNaN(v) || math.IsInf(v, 0) || !validPower(v) {
+		return 0, false
+	}
+	return v, true
+}
+
 func readFan() (rpm, count int, ok bool) {
 	_, data, ok := smcRead(keyUint32("FNum"))
 	if !ok || len(data) < 1 {
@@ -334,6 +354,9 @@ func readHardware() Reading {
 	}
 	if v, ok := readGPUTemp(); ok {
 		r.GPUTemp = v
+	}
+	if v, ok := readPower(); ok {
+		r.Power = v
 	}
 	if rpm, count, ok := readFan(); ok {
 		r.FanRPM, r.FanCount = rpm, count

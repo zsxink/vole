@@ -183,6 +183,9 @@ func (m *Module) batteryCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 					health = fmt.Sprintf(i18n.T("健康 %d%%"), b.Capacity)
 				}
 				ui2.Footer(c, t, fmt.Sprintf(i18n.T("%d 次循环"), b.Cycles), health, ui2.BatteryHealth(b.Health))
+				if power := ui2.PowerText(s.Thermal.SystemPower); power != "" {
+					ui2.Footer(c, t, power)
+				}
 			})
 			pct := b.Percent
 			ui.Box(c).Size(44, 44).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) { ui2.Ring(p, r, pct/100, ui2.Green) })

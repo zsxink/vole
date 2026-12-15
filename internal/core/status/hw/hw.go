@@ -6,6 +6,7 @@ import "vole/internal/core/status"
 type Reading struct {
 	GPUUsage float64
 	GPUTemp  float64
+	Power    float64 // 整机功耗（W）
 	FanRPM   int
 	FanCount int
 }
@@ -13,6 +14,8 @@ type Reading struct {
 func validGPUUsage(v float64) bool { return v >= 0 && v <= 100 }
 
 func validTemp(v float64) bool { return v >= 1 && v <= 125 }
+
+func validPower(v float64) bool { return v > 0 && v <= 500 }
 
 func validFan(rpm, count int) bool { return count > 0 && rpm >= 0 && rpm <= 10000 }
 
@@ -22,6 +25,9 @@ func apply(r Reading, s *status.Snapshot) {
 	}
 	if validTemp(r.GPUTemp) {
 		s.Thermal.GPUTemp = r.GPUTemp
+	}
+	if validPower(r.Power) {
+		s.Thermal.SystemPower = r.Power
 	}
 	if validFan(r.FanRPM, r.FanCount) {
 		s.Thermal.FanRPM = r.FanRPM

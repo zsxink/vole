@@ -123,6 +123,14 @@ func BatteryHealth(h string) string {
 	return i18n.T("状况 ") + h
 }
 
+// PowerText 整机功耗；拿不到就不显示，不写 0 W。
+func PowerText(w float64) string {
+	if w <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(i18n.T("功耗 %.1f W"), w)
+}
+
 // UptimeText 开机时长，如「29d 12h」「3h 5m」。
 func UptimeText(d time.Duration) string {
 	days := int(d.Hours()) / 24

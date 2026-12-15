@@ -38,7 +38,9 @@ func frame(n int, full, battery bool) core.Snapshot {
 	s.Model, s.Chip, s.OS = "MacBook Pro", "Apple M1 Pro", "macOS 14.6.1"
 	s.Health, s.HealthNote = 69, "Good: Disk Almost Full, High CPU"
 	s.Memory.Pressure = "normal"
-	s.Thermal.CPUTemp = 59
+	s.Thermal.CPUTemp, s.Thermal.GPUTemp = 59, 61
+	s.Thermal.DiskTemp, s.Thermal.SystemPower = 34, 11.4
+	s.GPUs = []core.GPU{{Name: "Apple M1 Pro", Usage: 42, Cores: 16}}
 	if battery {
 		s.Batteries = []core.Battery{{Percent: 44, Status: "discharging", TimeLeft: "1:03", Health: "Good", Cycles: 327, Capacity: 81}}
 	}
@@ -147,6 +149,49 @@ func (h *harness) wantNot(texts ...string) {
 	}
 }
 
+// rows 核对卡片排版：CPU | GPU、内存 | 磁盘、网络 | 电池，电池只占右半边。
+func (h *harness) rows() {
+	h.t.Helper()
+	at := func(label string) ui.Rect {
+		r, ok := h.tt.Find(label)
+		if !ok {
+			h.t.Fatalf("找不到 %q", label)
+		}
+		return r
+	}
+	cpu, gpu := at("CPU"), at("GPU")
+	mem, disk := at("内存"), at("磁盘")
+	net, batt := at("网络"), at("电池")
+	if cpu.Y != gpu.Y || gpu.X <= cpu.X {
+		h.t.Fatalf("GPU 应在 CPU 右边同一行：CPU %v，GPU %v", cpu, gpu)
+	}
+	if mem.Y != disk.Y || disk.X <= mem.X || mem.Y <= cpu.Y || mem.X != cpu.X {
+		h.t.Fatalf("第二行应是内存 | 磁盘：CPU %v，内存 %v，磁盘 %v", cpu, mem, disk)
+	}
+	if net.Y != batt.Y || batt.X <= net.X || net.Y <= mem.Y || net.X != cpu.X {
+		h.t.Fatalf("最后一行应是网络 | 电池：内存 %v，网络 %v，电池 %v", mem, net, batt)
+	}
+	if net.X >= Width/2 || batt.X <= Width/2 {
+		h.t.Fatalf("电池应缩到右半边：网络 %v，电池 %v（面板宽 %d）", net, batt, Width)
+	}
+}
+
+// stacked 核对 bottom 在 top 下方（比如磁盘总容量在温度下面）。
+func (h *harness) stacked(top, bottom string) {
+	h.t.Helper()
+	rTop, ok := h.tt.Find(top)
+	if !ok {
+		h.t.Fatalf("找不到 %q", top)
+	}
+	rBottom, ok := h.tt.Find(bottom)
+	if !ok {
+		h.t.Fatalf("找不到 %q", bottom)
+	}
+	if rBottom.Y <= rTop.Y {
+		h.t.Fatalf("%q 应在 %q 下面：%v，%v", bottom, top, rTop, rBottom)
+	}
+}
+
 func (h *harness) click(label string) {
 	h.t.Helper()
 	if err := h.tt.Click(label); err != nil {
@@ -198,20 +243,23 @@ func TestPanelLifecycleAndData(t *testing.T) {
 	// 打开：首帧之前是占位，不空白；电池位置先留着
 	h.p.Show()
 	h.drain(50 * time.Millisecond)
-	h.want("采集中…", "—", "CPU", "内存", "磁盘", "网络", "电池", "高占用进程")
+	h.want("采集中…", "—", "CPU", "GPU", "内存", "磁盘", "网络", "电池", "高占用进程")
 	h.snapshot("01-first-frame-pending")
 	close(h.src.gate)
 	h.drain(300 * time.Millisecond)
 	h.want(
 		"69", "磁盘快满了 · 37.0 GB 可用", "M1 Pro", "32 GB", "macOS 14.6.1", "已运行 29d 12h", // 头部
 		"59°C", "空闲 · 负载 3.8/8", // CPU
+		"61°C", "42", "16 GPU 核", // GPU
 		"压力 正常", "交换空间 16.8 GB", // 内存
-		"494 GB", "92", "可用 37.0 GB", // 磁盘
+		"34°C", "92", "可用 37.0 GB", "总容量 494 GB", // 磁盘：温度在上，总容量在下
 		"Wi-Fi", "1.59", "MB/s", "↑ 91K · ↓ 1.5M", // 网络：上下行合计
-		"健康 81%", "44", "可用 1:03", "CPU 最高 replayd 80.5%", // 电池
+		"健康 81%", "44", "可用 1:03", "功耗 11.4 W", // 电池
 		"replayd", "80.5%", "ChatGPT", "359 MB", "opendirectoryd", // 前 3 个按 CPU
 		"清理观察", "已清出 15.5 GB · 共 4 次")
-	h.wantNot("采集中…", "WindowServer")
+	h.wantNot("采集中…", "WindowServer", "CPU 最高 replayd 80.5%")
+	h.rows()
+	h.stacked("34°C", "总容量 494 GB")
 	h.fits("清理观察")
 	h.snapshot("02-panel")
 
@@ -241,7 +289,7 @@ func TestPanelLifecycleAndData(t *testing.T) {
 	}
 }
 
-// 台式机：确认没有电池后电池卡收起、面板变矮；没有清理记录时不显示「清理观察」。
+// 台式机：确认没有电池后电池卡收起，最后一行只留网络；没有清理记录时不显示「清理观察」。
 func TestPanelNoBatteryNoRecords(t *testing.T) {
 	h := newHarness(t, Login{Enabled: func() bool { return false }, Set: func(bool) error { return nil }}, false, fsops.Freed{})
 	h.p.Show()
@@ -249,8 +297,9 @@ func TestPanelNoBatteryNoRecords(t *testing.T) {
 	withSlot := h.p.Height()
 	h.drain(300 * time.Millisecond)
 	h.wantNot("电池", "清理观察")
-	if h.p.Height() != withSlot-gap-batteryH {
-		t.Fatalf("没有电池时应收起电池卡：%d → %d", withSlot, h.p.Height())
+	h.want("网络")
+	if h.p.Height() != withSlot {
+		t.Fatalf("没有电池时最后一行仍要放网络，面板高度不该变：%d → %d", withSlot, h.p.Height())
 	}
 	h.fits("退出 Vole")
 	h.snapshot("04-no-battery")

@@ -30,6 +30,30 @@ func TestApplyRejectsOutOfRangeGPUTemp(t *testing.T) {
 	}
 }
 
+func TestApplyOverlaysSystemPower(t *testing.T) {
+	s := &status.Snapshot{}
+	apply(Reading{Power: 11.4}, s)
+	if s.Thermal.SystemPower != 11.4 {
+		t.Fatalf("SystemPower = %v, want 11.4", s.Thermal.SystemPower)
+	}
+}
+
+func TestApplyKeepsSystemPowerWhenUnavailable(t *testing.T) {
+	s := &status.Snapshot{Thermal: status.Thermal{SystemPower: 7.5}}
+	apply(Reading{}, s)
+	if s.Thermal.SystemPower != 7.5 {
+		t.Fatalf("不可用读数不应清空功耗：%v", s.Thermal.SystemPower)
+	}
+}
+
+func TestApplyRejectsOutOfRangeSystemPower(t *testing.T) {
+	s := &status.Snapshot{}
+	apply(Reading{Power: 900}, s)
+	if s.Thermal.SystemPower != 0 {
+		t.Fatalf("超范围功耗不应写入：%v", s.Thermal.SystemPower)
+	}
+}
+
 func TestApplyOverlaysGPUUsage(t *testing.T) {
 	s := &status.Snapshot{GPUs: []status.GPU{{Usage: -1}}}
 	apply(Reading{GPUUsage: 42}, s)

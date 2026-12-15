@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,15 +20,35 @@ import (
 	"vole/internal/shell"
 )
 
-// countPS 在 3 秒内看到的 ps 采样进程个数（只数 Vole 的扫描参数）；采样是短命进程，用多次 pgrep 估计。
+// psSample 是 Vole 的进程采样命令行（用来数还在跑的 ps 采样）。
+const psSample = "ps -axo pid=,ppid=,uid=,rss=,time=,lstart="
+
+// countPS 在 3 秒内看到的 ps 采样进程个数（只数当前测试进程起的 Vole 扫描）；采样是短命进程，用多次 pgrep 估计。
+// 按父进程过滤：机器上可能还开着别的 Vole，别把它们的采样算进来。
 func countPS() int {
 	n := 0
 	for i := 0; i < 60; i++ {
-		out, _ := exec.Command("pgrep", "-f", "ps -axo pid=,ppid=,uid=,rss=,time=,lstart=").Output()
+		out, _ := exec.Command("pgrep", "-P", strconv.Itoa(os.Getpid()), "-f", psSample).Output()
 		n += len(strings.Fields(string(out)))
 		time.Sleep(50 * time.Millisecond)
 	}
 	return n
+}
+
+// waitPSIdle 等切走前已经在跑的那一轮 ps 采样结束；Cancel 只是取消上下文，采样本体可能还在收尾。
+func waitPSIdle(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		out, _ := exec.Command("pgrep", "-P", strconv.Itoa(os.Getpid()), "-f", psSample).Output()
+		if len(strings.Fields(string(out))) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("切走后 ps 采样一直没有结束：%s", strings.TrimSpace(string(out)))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // statusPIDs 返回用 bin 启动的 status 进程。
@@ -92,6 +113,7 @@ func TestStatusProcessLifecycle(t *testing.T) {
 
 	click("分析")
 	waitPIDs(t, bin, false) // 切走：进程消失
+	waitPSIdle(t)           // 先等切走前已在跑的采样收尾
 	if n := countPS(); n != 0 {
 		t.Fatalf("切走后不应再起 ps 采样：%d", n)
 	}

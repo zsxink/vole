@@ -96,8 +96,8 @@ type Thermal struct {
 	CPUTemp, GPUTemp, BatteryTemp float64
 	DiskTemp                      float64 // 内置 SSD 温度；0 = 拿不到
 	FanRPM                        int
-	FanCount                      int // 风扇数量；0 = 未知或没有风扇
-	SystemPower, BatteryPower     float64
+	FanCount                      int     // 风扇数量；0 = 未知或没有风扇
+	SystemPower, BatteryPower     float64 // SystemPower 整机功耗；Apple Silicon 上由 hw 读 SMC PSTR 覆盖
 	AdapterPower                  float64
 }
 
