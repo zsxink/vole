@@ -40,20 +40,28 @@ func newFakeEnv(t *testing.T) *fakeEnv {
 		t.Fatalf("测试家目录不安全：%s", home)
 	}
 	f := &fakeEnv{procs: &ProcSnapshot{Names: map[string]bool{}, BundleIDs: map[string]string{}}, tools: map[string]string{}}
+	appRoot := filepath.Join(home, "Applications")
+	if err := os.MkdirAll(appRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	f.Env = &Env{
-		Home:   home,
-		LogDir: filepath.Join(t.TempDir(), "logs"),
-		Now:    time.Now,
+		Home:     home,
+		AppRoots: []string{appRoot},
+		LogDir:   filepath.Join(t.TempDir(), "logs"),
+		Now:      time.Now,
 		LookPath: func(name string) (string, error) {
 			if p, ok := f.tools[name]; ok {
 				return p, nil
 			}
 			return "", exec.ErrNotFound
 		},
-		Run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			f.ran = append(f.ran, append([]string{name}, args...))
 			if f.runFn != nil {
 				return f.runFn(name, args)
+			}
+			if filepath.Base(name) == "plutil" {
+				return runCommand(ctx, name, args...)
 			}
 			return nil, errors.New("测试里没有这个命令")
 		},

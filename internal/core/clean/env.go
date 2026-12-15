@@ -17,8 +17,9 @@ import (
 
 // Env 是清理用到的全部外部环境。测试里每一项都指向临时目录或假实现，绝不碰本机真实目录。
 type Env struct {
-	Home   string // 家目录的真实路径（已解析 symlink）；所有规则路径都必须在它下面
-	LogDir string // 操作日志目录
+	Home     string   // 家目录的真实路径（已解析 symlink）；所有规则路径都必须在它下面
+	AppRoots []string // 找已安装 .app 的根目录（卸载残留判断用）
+	LogDir   string   // 操作日志目录
 
 	Now       func() time.Time
 	LookPath  func(name string) (string, error)                                      // 查工具
@@ -43,7 +44,10 @@ func DefaultEnv() (*Env, error) {
 		return nil, fmt.Errorf(i18n.T("解析家目录失败：%w"), err)
 	}
 	env := &Env{
-		Home:     home,
+		Home: home,
+		// 和 apps.DefaultEnv 相同的扫描根目录；找已安装 app 的 bundle id 用
+		AppRoots: []string{"/Applications", filepath.Join(home, "Applications"), "/System/Applications",
+			"/System/Library/CoreServices", "/Library/Input Methods", filepath.Join(home, "Library", "Input Methods")},
 		LogDir:   filepath.Join(home, "Library", "Logs", "Vole"),
 		Now:      time.Now,
 		LookPath: lookPathIn(toolDirs(home)),
