@@ -22,6 +22,19 @@ func TestDecodeFanRPM(t *testing.T) {
 	}
 }
 
+func TestIsGPUTempKey(t *testing.T) {
+	for _, name := range []string{"Tg04", "Tg0C", "Tg1s"} {
+		if !isGPUTempKey(name) {
+			t.Fatalf("%q 应识别为 GPU 温度键", name)
+		}
+	}
+	for _, name := range []string{"Tp00", "TG0B", "F0Ac", "Tg"} {
+		if isGPUTempKey(name) {
+			t.Fatalf("%q 不应识别为 GPU 温度键", name)
+		}
+	}
+}
+
 // 默认跳过；在真机上用 VOLE_HW_SENSORS=1 go test ./internal/core/status/hw -run TestReadHardware -v 运行。
 func TestReadHardware(t *testing.T) {
 	if os.Getenv("VOLE_HW_SENSORS") == "" {
@@ -33,5 +46,8 @@ func TestReadHardware(t *testing.T) {
 	}
 	if r.FanCount < 0 || (r.FanCount > 0 && !validFan(r.FanRPM, r.FanCount)) {
 		t.Fatalf("风扇读数不合法：%+v", r)
+	}
+	if r.GPUTemp < 1 || r.GPUTemp > 125 {
+		t.Fatalf("GPU 温度不合法：%+v", r)
 	}
 }

@@ -6,6 +6,30 @@ import (
 	"vole/internal/core/status"
 )
 
+func TestApplyOverlaysGPUTemp(t *testing.T) {
+	s := &status.Snapshot{}
+	apply(Reading{GPUTemp: 61.5}, s)
+	if s.Thermal.GPUTemp != 61.5 {
+		t.Fatalf("GPUTemp = %v, want 61.5", s.Thermal.GPUTemp)
+	}
+}
+
+func TestApplyKeepsGPUTempWhenUnavailable(t *testing.T) {
+	s := &status.Snapshot{Thermal: status.Thermal{GPUTemp: 48}}
+	apply(Reading{}, s)
+	if s.Thermal.GPUTemp != 48 {
+		t.Fatalf("不可用读数不应清空 GPU 温度：%v", s.Thermal.GPUTemp)
+	}
+}
+
+func TestApplyRejectsOutOfRangeGPUTemp(t *testing.T) {
+	s := &status.Snapshot{}
+	apply(Reading{GPUTemp: 200}, s)
+	if s.Thermal.GPUTemp != 0 {
+		t.Fatalf("超范围温度不应写入：%v", s.Thermal.GPUTemp)
+	}
+}
+
 func TestApplyOverlaysGPUUsage(t *testing.T) {
 	s := &status.Snapshot{GPUs: []status.GPU{{Usage: -1}}}
 	apply(Reading{GPUUsage: 42}, s)

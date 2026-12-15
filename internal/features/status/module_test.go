@@ -246,6 +246,15 @@ func TestGPUCardShowsUsageWhenAvailable(t *testing.T) {
 	h.wantNot("读不到 GPU 占用")
 }
 
+func TestGPUCardShowsTemperature(t *testing.T) {
+	h := newHarness(t)
+	h.m.OnActivate()
+	s := fullFrame()
+	s.Thermal.GPUTemp = 61
+	h.push(step{snap: s}, 1)
+	h.want("61°C")
+}
+
 func TestStopsWhenHiddenAndResumes(t *testing.T) {
 	h := newHarness(t)
 	h.m.OnActivate()

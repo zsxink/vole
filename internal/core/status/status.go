@@ -45,7 +45,7 @@ type CPU struct {
 	Cores, PCores, ECores int
 }
 
-// GPU 信息。Usage = -1 表示拿不到（需要 root 才能读）。
+// GPU 信息。Usage = -1 表示拿不到。
 type GPU struct {
 	Name  string
 	Usage float64

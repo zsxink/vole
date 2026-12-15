@@ -151,10 +151,12 @@ func readGPUUsage() (float64, bool) {
 }
 
 var (
-	smcMu     sync.Mutex
-	smcInited bool
-	smcOK     bool
-	smcConn   uint32
+	smcMu       sync.Mutex
+	smcInited   bool
+	smcOK       bool
+	smcConn     uint32
+	gpuKeysInit bool
+	gpuTempKeys []uint32
 )
 
 // smcRead 读一个 SMC 键；所有 SMC 调用串行化。
@@ -164,6 +166,13 @@ func smcRead(key uint32) (dataType uint32, data []byte, ok bool) {
 	}
 	smcMu.Lock()
 	defer smcMu.Unlock()
+	if !smcReadyLocked() {
+		return 0, nil, false
+	}
+	return smcReadLocked(key)
+}
+
+func smcReadyLocked() bool {
 	if !smcInited {
 		smcInited = true
 		matching := fns.serviceMatching("AppleSMC")
@@ -179,10 +188,10 @@ func smcRead(key uint32) (dataType uint32, data []byte, ok bool) {
 			}
 		}
 	}
-	if !smcOK {
-		return 0, nil, false
-	}
+	return smcOK
+}
 
+func smcReadLocked(key uint32) (dataType uint32, data []byte, ok bool) {
 	input := &smcParamStruct{key: key, data8: smcGetKeyInfo}
 	output := &smcParamStruct{}
 	outSize := unsafe.Sizeof(*output)
@@ -203,6 +212,63 @@ func smcRead(key uint32) (dataType uint32, data []byte, ok bool) {
 		return 0, nil, false
 	}
 	return info.dataType, output.bytes[:n], true
+}
+
+func isGPUTempKey(name string) bool {
+	return len(name) == 4 && name[0] == 'T' && name[1] == 'g'
+}
+
+func smcKeyString(key uint32) string {
+	return string([]byte{byte(key >> 24), byte(key >> 16), byte(key >> 8), byte(key)})
+}
+
+// smcGPUTempKeysLocked 首次调用时枚举 SMC 键并缓存所有 Tg* 键。
+func smcGPUTempKeysLocked() []uint32 {
+	if gpuKeysInit {
+		return gpuTempKeys
+	}
+	gpuKeysInit = true
+	for idx := 0; idx < 4096; idx++ {
+		input := &smcParamStruct{data8: 8, data32: uint32(idx)} // kSMCGetKeyFromIndex
+		output := &smcParamStruct{}
+		outSize := unsafe.Sizeof(*output)
+		if fns.callStruct(smcConn, smcSelector, unsafe.Pointer(input), unsafe.Sizeof(*input), unsafe.Pointer(output), &outSize) != 0 || output.result != 0 {
+			break
+		}
+		if isGPUTempKey(smcKeyString(output.key)) {
+			gpuTempKeys = append(gpuTempKeys, output.key)
+		}
+	}
+	return gpuTempKeys
+}
+
+func readGPUTemp() (float64, bool) {
+	if !loadLibs() {
+		return 0, false
+	}
+	smcMu.Lock()
+	defer smcMu.Unlock()
+	if !smcReadyLocked() {
+		return 0, false
+	}
+	maxTemp := 0.0
+	for _, key := range smcGPUTempKeysLocked() {
+		dataType, data, ok := smcReadLocked(key)
+		if !ok || dataType != 0x666c7420 || len(data) < 4 { // 'flt '
+			continue
+		}
+		v := float64(math.Float32frombits(binary.LittleEndian.Uint32(data[:4])))
+		if !validTemp(v) {
+			continue
+		}
+		if v > maxTemp {
+			maxTemp = v
+		}
+	}
+	if maxTemp == 0 {
+		return 0, false
+	}
+	return maxTemp, true
 }
 
 func readFan() (rpm, count int, ok bool) {
@@ -265,6 +331,9 @@ func readHardware() Reading {
 	r := Reading{GPUUsage: -1}
 	if v, ok := readGPUUsage(); ok {
 		r.GPUUsage = v
+	}
+	if v, ok := readGPUTemp(); ok {
+		r.GPUTemp = v
 	}
 	if rpm, count, ok := readFan(); ok {
 		r.FanRPM, r.FanCount = rpm, count

@@ -41,7 +41,7 @@ Mole 的 `battery_temp`（ioreg `AppleSmartBattery` → `Temperature`，单位 0
 
 ## 非目标
 
-- GPU 温度（这台机器没有 GPU 传感器）。
+- GPU 温度（原设计基于 HID 探测认为没有 GPU 传感器；2026-12-16 补充设计改为 SMC `Tg*` 采集，见 `2026-12-16-gpu-temperature-design.md`）。
 - Intel Mac（Intel 走 SMC，本设计不覆盖）。
 - 外置盘温度（USB/SATA 桥接盘通常不暴露 SMART 温度）。
 - 菜单栏常驻标题与菜单栏面板的改动（归菜单栏变更，本设计只提供可复用的读取接口）。
