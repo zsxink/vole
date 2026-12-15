@@ -320,3 +320,14 @@ func TestHealthArt(t *testing.T) {
 		h.snapshot("health-" + lv.name)
 	}
 }
+
+func TestDiskCardShowsTemperature(t *testing.T) {
+	h := newHarness(t)
+	h.m.OnActivate()
+	s := fullFrame()
+	s.Thermal.CPUTemp = 59
+	s.Thermal.DiskTemp = 34
+	h.push(step{snap: s}, 1)
+	h.want("59°C", "34°C")
+	h.wantNot("0°C")
+}

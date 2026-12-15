@@ -206,7 +206,7 @@ func (m *Module) diskCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 		ui2.Value(c, t, ui2.Large, num, unit, i18n.T("可用"))
 		pct := d.UsedPercent
 		ui2.Chart(c, func(p *ui.Painter, r ui.Rect) { ui2.UsageBar(p, r, pct/100) })
-		ui2.Footer(c, t, i18n.T("已用 ")+kit.HumanSize(int64(d.Used)), fmt.Sprintf("%.0f%%", d.UsedPercent))
+		ui2.Footer(c, t, i18n.T("已用 ")+kit.HumanSize(int64(d.Used)), fmt.Sprintf("%.0f%%", d.UsedPercent), ui2.TempTag(s.Thermal.DiskTemp))
 	})
 }
 
