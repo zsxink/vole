@@ -4,7 +4,6 @@ package thermal
 
 import (
 	"strings"
-	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -31,19 +30,22 @@ const (
 )
 
 var (
-	hidMu    sync.Mutex
-	hidCache *hidClient
+	// hidInit 只初始化一次；失败也缓存为不可用，后续 Read 直接返回零值。
+	hidInit = &initCache[*hidClient]{}
+	// newHIDClientFn 测试中可替换，用来模拟初始化失败。
+	newHIDClientFn = newHIDClient
 )
 
-// loadHIDClient 惰性初始化；失败不缓存，下次 Read 会重试。
+// loadHIDClient 惰性初始化；失败后缓存为不可用，不重复枚举。
 func loadHIDClient() *hidClient {
-	hidMu.Lock()
-	defer hidMu.Unlock()
-	if hidCache != nil {
-		return hidCache
+	c, ok := hidInit.get(func() (*hidClient, bool) {
+		c := newHIDClientFn()
+		return c, c != nil
+	})
+	if !ok {
+		return nil
 	}
-	hidCache = newHIDClient()
-	return hidCache
+	return c
 }
 
 func newHIDClient() *hidClient {
@@ -122,6 +124,13 @@ func newHIDClient() *hidClient {
 	if client == 0 {
 		return nil
 	}
+	// 失败路径释放 client；成功时所有权交给 hidClient（随进程常驻）。
+	keep := false
+	defer func() {
+		if !keep {
+			release(client)
+		}
+	}()
 	svcs := copyServices(client)
 	if svcs == 0 {
 		return nil
@@ -132,6 +141,11 @@ func newHIDClient() *hidClient {
 	pageKey := strCreate(0, "PrimaryUsagePage", cfUTF8)
 	usageKey := strCreate(0, "PrimaryUsage", cfUTF8)
 	if productKey == 0 || pageKey == 0 || usageKey == 0 {
+		for _, key := range []uintptr{productKey, pageKey, usageKey} {
+			if key != 0 {
+				release(key)
+			}
+		}
 		return nil
 	}
 	defer release(productKey)
@@ -161,6 +175,7 @@ func newHIDClient() *hidClient {
 	if len(out.services) == 0 {
 		return nil
 	}
+	keep = true
 	return out
 }
 

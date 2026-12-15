@@ -7,6 +7,32 @@ import (
 	"time"
 )
 
+func TestInitCacheCachesFailure(t *testing.T) {
+	c := &initCache[int]{}
+	calls := 0
+	for i := 0; i < 3; i++ {
+		if v, ok := c.get(func() (int, bool) { calls++; return 0, false }); ok || v != 0 {
+			t.Fatalf("失败结果 get() = %v, %v，want 0, false", v, ok)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("失败后初始化尝试了 %d 次，want 1", calls)
+	}
+}
+
+func TestInitCacheCachesSuccess(t *testing.T) {
+	c := &initCache[int]{}
+	calls := 0
+	for i := 0; i < 2; i++ {
+		if v, ok := c.get(func() (int, bool) { calls++; return 42, true }); !ok || v != 42 {
+			t.Fatalf("get() = %v, %v，want 42, true", v, ok)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("成功后初始化尝试了 %d 次，want 1", calls)
+	}
+}
+
 func TestSensorCachesWithinOneSecond(t *testing.T) {
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.Local)
 	calls := 0

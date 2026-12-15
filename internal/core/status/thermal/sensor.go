@@ -5,6 +5,28 @@ import (
 	"time"
 )
 
+// initCache 只执行一次初始化：成功和失败都缓存，失败时后续 get 直接返回零值与 false。
+type initCache[T any] struct {
+	mu   sync.Mutex
+	done bool
+	val  T
+	ok   bool
+}
+
+func (c *initCache[T]) get(init func() (T, bool)) (T, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.done {
+		c.val, c.ok = init()
+		c.done = true
+	}
+	if !c.ok {
+		var zero T
+		return zero, false
+	}
+	return c.val, true
+}
+
 // Sensor 持有 HID 传感器句柄，进程内共享。
 type Sensor struct {
 	mu     sync.Mutex
