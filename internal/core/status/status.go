@@ -96,6 +96,7 @@ type Thermal struct {
 	CPUTemp, GPUTemp, BatteryTemp float64
 	DiskTemp                      float64 // 内置 SSD 温度；0 = 拿不到
 	FanRPM                        int
+	FanCount                      int // 风扇数量；0 = 未知或没有风扇
 	SystemPower, BatteryPower     float64
 	AdapterPower                  float64
 }

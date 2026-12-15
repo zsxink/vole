@@ -1,0 +1,63 @@
+package hw
+
+import (
+	"testing"
+
+	"vole/internal/core/status"
+)
+
+func TestApplyOverlaysGPUUsage(t *testing.T) {
+	s := &status.Snapshot{GPUs: []status.GPU{{Usage: -1}}}
+	apply(Reading{GPUUsage: 42}, s)
+	if s.GPUs[0].Usage != 42 {
+		t.Fatalf("GPU Usage = %v, want 42", s.GPUs[0].Usage)
+	}
+}
+
+func TestApplyKeepsKnownGPUUsage(t *testing.T) {
+	s := &status.Snapshot{GPUs: []status.GPU{{Usage: 17}}}
+	apply(Reading{GPUUsage: 42}, s)
+	if s.GPUs[0].Usage != 17 {
+		t.Fatalf("已有 GPU 占用被覆盖：%v", s.GPUs[0].Usage)
+	}
+}
+
+func TestApplySkipsEmptyGPUList(t *testing.T) {
+	s := &status.Snapshot{}
+	apply(Reading{GPUUsage: 42}, s)
+	if len(s.GPUs) != 0 {
+		t.Fatalf("不应伪造 GPU：%+v", s.GPUs)
+	}
+}
+
+func TestApplyRejectsOutOfRangeGPU(t *testing.T) {
+	s := &status.Snapshot{GPUs: []status.GPU{{Usage: -1}}}
+	apply(Reading{GPUUsage: 150}, s)
+	if s.GPUs[0].Usage != -1 {
+		t.Fatalf("超范围占用不应写入：%v", s.GPUs[0].Usage)
+	}
+}
+
+func TestApplyFanZeroRPMWithFanPresent(t *testing.T) {
+	s := &status.Snapshot{}
+	apply(Reading{FanRPM: 0, FanCount: 1}, s)
+	if s.Thermal.FanRPM != 0 || s.Thermal.FanCount != 1 {
+		t.Fatalf("风扇停转状态不对：%+v", s.Thermal)
+	}
+}
+
+func TestApplyKeepsFanWhenUnavailable(t *testing.T) {
+	s := &status.Snapshot{Thermal: status.Thermal{FanRPM: 1200, FanCount: 2}}
+	apply(Reading{FanRPM: 0, FanCount: 0}, s)
+	if s.Thermal.FanRPM != 1200 || s.Thermal.FanCount != 2 {
+		t.Fatalf("不可用读数不应清空风扇：%+v", s.Thermal)
+	}
+}
+
+func TestApplyRejectsInvalidFan(t *testing.T) {
+	s := &status.Snapshot{Thermal: status.Thermal{FanCount: 1, FanRPM: 1200}}
+	apply(Reading{FanRPM: -1, FanCount: 1}, s)
+	if s.Thermal.FanRPM != 1200 {
+		t.Fatalf("负转速不应写入：%+v", s.Thermal)
+	}
+}
