@@ -567,6 +567,7 @@ var en = map[string]string{
 	"%d 次循环":                 "%d cycles",
 	"可用":                     "Available",
 	"已用 ":                    "Used ",
+	"总容量 ":                   "Total ",
 	"风扇":                     "Fans",
 	"由 macOS 调节":             "Managed by macOS",
 	"没有读到风扇转速":               "No fan speed reading",

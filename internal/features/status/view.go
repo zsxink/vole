@@ -200,17 +200,13 @@ func (m *Module) diskCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 		return
 	}
 	d := s.Disks[0]
-	tag := kit.HumanSize(int64(d.Total))
-	if temp := ui2.TempTag(s.Thermal.DiskTemp); temp != "" {
-		tag += " · " + temp
-	}
-	ui2.Card(c, t, ui2.Large, "disk", ui2.DiskIcon, i18n.T("磁盘"), tag, 1, func() {
+	ui2.Card(c, t, ui2.Large, "disk", ui2.DiskIcon, i18n.T("磁盘"), ui2.TempTag(s.Thermal.DiskTemp), 1, func() {
 		free := kit.HumanSize(int64(d.Total - min(d.Used, d.Total)))
 		num, unit, _ := strings.Cut(free, " ")
 		ui2.Value(c, t, ui2.Large, num, unit, i18n.T("可用"))
 		pct := d.UsedPercent
 		ui2.Chart(c, func(p *ui.Painter, r ui.Rect) { ui2.UsageBar(p, r, pct/100) })
-		ui2.Footer(c, t, i18n.T("已用 ")+kit.HumanSize(int64(d.Used)), fmt.Sprintf("%.0f%%", d.UsedPercent))
+		ui2.Footer(c, t, i18n.T("已用 ")+kit.HumanSize(int64(d.Used)), fmt.Sprintf("%.0f%%", d.UsedPercent), i18n.T("总容量 ")+kit.HumanSize(int64(d.Total)))
 	})
 }
 

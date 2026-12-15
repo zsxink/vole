@@ -366,6 +366,6 @@ func TestDiskCardShowsTemperature(t *testing.T) {
 	s.Thermal.CPUTemp = 59
 	s.Thermal.DiskTemp = 34
 	h.push(step{snap: s}, 1)
-	h.want("59°C", "494 GB · 34°C")
-	h.wantNot("0°C")
+	h.want("59°C", "34°C", "总容量 494 GB")
+	h.wantNot("0°C", "494 GB · 34°C")
 }
