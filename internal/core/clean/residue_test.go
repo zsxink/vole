@@ -414,3 +414,205 @@ func TestResidueReinstalledMidBatchSkipped(t *testing.T) {
 		t.Fatal("重装后数据应保留")
 	}
 }
+
+func TestResidueSkipsPackageBackupsAndCacheFiles(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	f.file(t, "Library/Application Support/PicGo-3.0.3-backup.app/Contents/Info.plist", 1000)
+	f.file(t, "Library/Application Support/com.foo.app.bundle/Info.plist", 1000)
+	f.file(t, ".cache/p10k-dump-xian.zsh.zwc", 1000)
+	f.file(t, ".config/com.gone.config-file/x", 1000)
+	f.file(t, ".config/com.gone.configfile", 1000)
+	f.file(t, ".cache/com.gone.cache-dir/blob", 1000)
+	res := scanAll(t, f)
+	cat, _ := categoryOf(res, CatResidue)
+	got := map[string]Item{}
+	for _, it := range cat.Items {
+		got[it.ID] = it
+	}
+	for _, bad := range []string{
+		"residue.bundles:~/Library/Application Support/PicGo-3.0.3-backup.app",
+		"residue.bundles:~/Library/Application Support/com.foo.app.bundle",
+		"residue.bundles:~/.cache/p10k-dump-xian.zsh.zwc",
+		"residue.bundles:~/.config/com.gone.configfile",
+	} {
+		if _, ok := got[bad]; ok {
+			t.Fatalf("不该列出 %s", bad)
+		}
+	}
+	for _, want := range []string{"residue.bundles:~/.cache/com.gone.cache-dir", "residue.bundles:~/.config/com.gone.config-file"} {
+		if _, ok := got[want]; !ok {
+			t.Fatalf("应列出 %s", want)
+		}
+	}
+}
+
+func TestResidueSkipsInstalledVendorComponents(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Chrome.app", "com.google.Chrome")
+	f.file(t, "Library/HTTPStorages/com.google.GoogleUpdater/x", 1000)
+	f.file(t, "Library/Preferences/com.google.helper.plist", 1000)
+	f.file(t, "Library/Application Support/com.other.service/x", 1000)
+	res := scanAll(t, f)
+	cat, _ := categoryOf(res, CatResidue)
+	for _, it := range cat.Items {
+		if strings.Contains(it.Group, "com.google.") {
+			t.Fatalf("已装 app 同厂商组件不该列出：%s", it.ID)
+		}
+	}
+	if mustFind(t, res, "residue.bundles:~/Library/Application Support/com.other.service").Group != "com.other.service" {
+		t.Fatal("其他厂商的残留应保留")
+	}
+}
+
+func TestResidueSkipsAppleSystemIDs(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	paths := []string{
+		"Library/Preferences/group.com.apple.mail.plist",
+		"Library/Preferences/systemgroup.com.apple.icloud.searchpartyd.sharedsettings.plist",
+		"Library/Group Containers/group.is.workflow.my.app/blob",
+		"Library/Group Containers/group.is.workflow.shortcuts/blob",
+		"Library/Group Containers/243LU875E5.groups.com.apple.podcasts/blob",
+	}
+	for _, p := range paths {
+		f.file(t, p, 1000)
+	}
+	res := scanAll(t, f)
+	cat, _ := categoryOf(res, CatResidue)
+	if len(cat.Items) != 0 {
+		for _, it := range cat.Items {
+			t.Fatalf("Apple 系统项不该列出：%s", it.ID)
+		}
+	}
+}
+
+func TestResidueTeamAndGroupPrefix(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	f.file(t, "Library/Group Containers/ABCDE12345.group.com.gone.team/blob", 1000)
+	res := scanAll(t, f)
+	it := mustFind(t, res, "residue.bundles:~/Library/Group Containers/ABCDE12345.group.com.gone.team")
+	if it.Group != "com.gone.team" {
+		t.Fatalf("团队 ID + group. 前缀应还原：%q", it.Group)
+	}
+}
+
+func TestResidueSkipsNestedInstalledApps(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Main.app", "com.acme.main")
+	writeApp(t, filepath.Join(f.AppRoots[0], "Main.app", "Contents", "Frameworks"), "Old Cleaner.app", "com.legacy.cleaner")
+	f.file(t, "Library/Application Support/com.legacy.cleaner/x", 1000)
+	f.file(t, "Library/Application Support/com.other.uninstalled/x", 1000)
+	res := scanAll(t, f)
+	cat, _ := categoryOf(res, CatResidue)
+	for _, it := range cat.Items {
+		if it.Group == "com.legacy.cleaner" {
+			t.Fatalf("已装 app 内嵌的辅助 app 数据不该列出：%s", it.ID)
+		}
+	}
+	mustFind(t, res, "residue.bundles:~/Library/Application Support/com.other.uninstalled")
+}
+
+func TestResidueSkipsActiveLaunchAgents(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	exe := f.file(t, "bin/helper", 100)
+	if err := os.Chmod(exe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 活跃 agent：Program 存在
+	active := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.gone.active</string><key>Program</key><string>%s</string></dict></plist>`, exe)
+	f.file(t, "Library/LaunchAgents/com.gone.active.plist", 100)
+	if err := os.WriteFile(filepath.Join(f.Home, "Library/LaunchAgents/com.gone.active.plist"), []byte(active), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Program 指向已装 app 内的组件，同时把组件 id 加入已安装集合
+	upd := writeApp(t, f.AppRoots[0], "Upd.app", "com.updater.app")
+	updex := filepath.Join(upd, "Contents", "MacOS", "Upd")
+	if err := os.MkdirAll(filepath.Dir(updex), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(updex, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agent2 := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.gone.updater.wake</string><key>ProgramArguments</key><array><string>%s</string><string>--wake</string></array></dict></plist>`, updex)
+	if err := os.WriteFile(filepath.Join(f.Home, "Library/LaunchAgents/com.gone.updater.wake.plist"), []byte(agent2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.file(t, "Library/HTTPStorages/com.updater.app/x", 1000)
+	// 死掉的 agent 仍是候选
+	dead := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.gone.dead</string><key>Program</key><string>/nonexistent/bin/dead</string></dict></plist>`
+	if err := os.WriteFile(filepath.Join(f.Home, "Library/LaunchAgents/com.gone.dead.plist"), []byte(dead), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := scanAll(t, f)
+	cat, _ := categoryOf(res, CatResidue)
+	for _, it := range cat.Items {
+		if it.ID == "residue.bundles:~/Library/LaunchAgents/com.gone.active.plist" ||
+			it.ID == "residue.bundles:~/Library/LaunchAgents/com.gone.updater.wake.plist" ||
+			strings.Contains(it.ID, "com.updater.app") {
+			t.Fatalf("活跃 LaunchAgent 或其 app 数据不该列出：%s", it.ID)
+		}
+	}
+	mustFind(t, res, "residue.bundles:~/Library/LaunchAgents/com.gone.dead.plist")
+}
+
+func TestResidueSkipsKnownNonAppIDs(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	for _, p := range []string{
+		"Library/Preferences/com.firebase.FIRInstallations.plist",
+		"Library/Preferences/com.segment.storage.oai.plist",
+		"Library/Preferences/org.webkit.Playwright.plist",
+		"Library/Preferences/com.github.Electron.plist",
+		"Library/Preferences/jetbrains.jetprofile.asset.plist",
+		"Library/HTTPStorages/org.sparkle-project.DownloaderService/x",
+	} {
+		f.file(t, p, 1000)
+	}
+	res := scanAll(t, f)
+	cat, _ := categoryOf(res, CatResidue)
+	if len(cat.Items) != 0 {
+		for _, it := range cat.Items {
+			t.Fatalf("已知非 app / SDK 项不该列出：%s", it.ID)
+		}
+	}
+}
+
+func TestResidueActiveLaunchAgentWithNonJSONPlist(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	exe := f.file(t, "bin/helper", 100)
+	if err := os.Chmod(exe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.gone.active.data</string>
+<key>Program</key><string>%s</string>
+<key>SomeData</key><data>AQID</data>
+<key>SomeDate</key><date>2026-12-16T00:00:00Z</date>
+</dict></plist>`, exe)
+	dir := filepath.Join(f.Home, "Library", "LaunchAgents")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "com.gone.active.data.plist"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := scanAll(t, f)
+	cat, _ := categoryOf(res, CatResidue)
+	for _, it := range cat.Items {
+		if it.ID == "residue.bundles:~/Library/LaunchAgents/com.gone.active.data.plist" {
+			t.Fatalf("含 data/date 的活跃 LaunchAgent 不该列出：%s", it.ID)
+		}
+	}
+}

@@ -4,6 +4,7 @@ package clean
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -76,6 +77,7 @@ func walkApps(ctx context.Context, env *Env, dir string, depth int, seen map[str
 			if id, err := readBundleID(ctx, env, p); err == nil && id != "" {
 				ix.add(id)
 			}
+			scanNestedBundles(ctx, env, p, ix)
 			continue
 		}
 		if depth+1 >= 3 {
@@ -117,14 +119,76 @@ func (ix *installedIndex) add(id string) {
 // readBundleID 读 .app 的 CFBundleIdentifier。用 plutil -extract raw：Info.plist 里有 <data>/<date> 时
 // 转 JSON 会失败，只取这个 key 没这个问题。
 func readBundleID(ctx context.Context, env *Env, appPath string) (string, error) {
-	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := env.Run(rctx, "/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-",
-		filepath.Join(appPath, "Contents", "Info.plist"))
+	return readPlistBundleID(ctx, env, filepath.Join(appPath, "Contents", "Info.plist"))
+}
+
+func readPlistBundleID(ctx context.Context, env *Env, plistPath string) (string, error) {
+	out, err := plutilExtractRaw(ctx, env, "CFBundleIdentifier", plistPath)
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+func plutilExtractRaw(ctx context.Context, env *Env, key, plistPath string) ([]byte, error) {
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return env.Run(rctx, "/usr/bin/plutil", "-extract", key, "raw", "-o", "-", plistPath)
+}
+
+// readBundleIDAny 支持 .app（Contents/Info.plist）和 .bundle（根目录 Info.plist）。
+func readBundleIDAny(ctx context.Context, env *Env, bundlePath string) (string, error) {
+	for _, rel := range []string{filepath.Join("Contents", "Info.plist"), "Info.plist"} {
+		plist := filepath.Join(bundlePath, rel)
+		if info, err := os.Stat(plist); err == nil && info.Mode().IsRegular() {
+			return readPlistBundleID(ctx, env, plist)
+		}
+	}
+	return "", os.ErrNotExist
+}
+
+// scanNestedBundles 找已装 app 内嵌的辅助 app / 插件（Frameworks 里的 helper、LoginItems、
+// MacOS 下的 feedback.app、Resources 里的 updater 等）。只看常见位置并限深；读不了就跳过（尽力而为）。
+func scanNestedBundles(ctx context.Context, env *Env, appPath string, ix *installedIndex) {
+	for _, sd := range []struct {
+		rel   string
+		depth int
+	}{
+		{"Contents/Frameworks", 7},
+		{"Contents/Library/LoginItems", 5},
+		{"Contents/MacOS", 4},
+		{"Contents/Resources", 7},
+		{"Contents/PlugIns", 5},
+		{"Contents/XPCServices", 5},
+		{"Contents/Helpers", 5},
+		{"Contents/Applications", 5},
+	} {
+		findBundles(ctx, env, filepath.Join(appPath, sd.rel), sd.depth, ix)
+	}
+}
+
+func findBundles(ctx context.Context, env *Env, dir string, depth int, ix *installedIndex) {
+	if depth <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		lower := strings.ToLower(name)
+		p := filepath.Join(dir, name)
+		if strings.HasSuffix(lower, ".app") || strings.HasSuffix(lower, ".bundle") {
+			if id, err := readBundleIDAny(ctx, env, p); err == nil && id != "" {
+				ix.add(id)
+			}
+			continue
+		}
+		if e.IsDir() {
+			findBundles(ctx, env, p, depth-1, ix)
+		}
+	}
 }
 
 // owns 报告候选 id 是否属于已安装 app：相等或互为父子 bundle id（com.foo.app 与 com.foo.app.helper）。
@@ -141,7 +205,9 @@ func (ix *installedIndex) owns(id string) bool {
 	return false
 }
 
-// ownsGroup 在 owns 之外，Group Containers 再按厂商前两段放宽（group 共享容器经常不叫 app 自己的 bundle id）。
+// ownsGroup 在 owns 之外按厂商前两段放宽：已装 app 的组件/共享容器经常不叫 app 自己的 bundle id
+// （如 com.google.Chrome 的更新器 com.google.GoogleUpdater）。卸载残留扫描各目录都使用它，
+// 宁可少列疑似项，也不把已装 app 的组件当残留。
 func (ix *installedIndex) ownsGroup(id string) bool {
 	if ix.owns(id) {
 		return true
@@ -206,6 +272,7 @@ func residueCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
 	for id := range snap.BundleIDs {
 		ix.add(id)
 	}
+	activeAgents := scanActiveLaunchAgents(ctx, env, ix)
 	var tokens []string
 	for _, app := range snap.Uncertain {
 		name := strings.ToLower(strings.TrimSuffix(filepath.Base(app), ".app"))
@@ -242,6 +309,12 @@ func residueCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
 			if !isDir && !isFile {
 				continue
 			}
+			if root.kind == residuePlain && (root.rel == ".config" || root.rel == ".cache" || root.rel == ".local/share") && !isDir {
+				continue // XDG 配置目录里的散文件（p10k *.zwc 等）常带点号，不是 app 数据
+			}
+			if residuePackage(abs, isDir) {
+				continue // 备份/嵌入的 .app/.bundle 包，不是 app 留下的数据
+			}
 			origID, ok := residueID(root.kind, raw, isFile)
 			if !ok {
 				continue
@@ -253,11 +326,19 @@ func residueCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
 			if root.rel == "Library/Containers" && isDir && residueContainerStub(abs) {
 				continue
 			}
-			group := root.kind == residueGroup
+			if root.rel == "Library/LaunchAgents" && activeAgents[abs] {
+				continue // 仍在运行/程序文件还在的 LaunchAgent，不是卸载残留
+			}
 			if root.rel == "Library/Containers" && (id == "com.tencent.xinwechat" || id == "com.tencent.weworkmac") {
 				continue // 通讯工具类目已覆盖这些容器里的日志和缓存，不重复列出
 			}
-			if ix.owns(id) || (group && ix.ownsGroup(id)) {
+			if ix.owns(id) || ix.ownsGroup(id) {
+				continue
+			}
+			if residueSystemID(origID) || residueSystemID(id) || residueSystemID(raw) {
+				continue
+			}
+			if residueNonAppID(id) {
 				continue
 			}
 			if protectedName(origID) || protectedName(id) || protectedName(raw) || protectedPath(abs, env.Home) || whitelisted(abs, env) {
@@ -305,8 +386,15 @@ func residueID(kind residueKind, raw string, isFile bool) (string, bool) {
 			id = id[:i]
 		}
 	case residueGroup:
-		id = strings.TrimPrefix(id, "group.")
-		id = residueTeam.ReplaceAllString(id, "")
+		// 名字可能是 group.<id>、TEAMID.<id> 或 TEAMID.group.<id>：循环去前缀，顺序不限。
+		for {
+			before := id
+			id = strings.TrimPrefix(id, "group.")
+			id = residueTeam.ReplaceAllString(id, "")
+			if id == before {
+				break
+			}
+		}
 	case residueSaved:
 		if !strings.HasSuffix(raw, ".savedState") {
 			return "", false
@@ -351,4 +439,140 @@ func residueContainerStub(p string) bool {
 		}
 	}
 	return true
+}
+
+func residueSystemID(id string) bool {
+	l := strings.ToLower(id)
+	for _, p := range []string{
+		"com.apple.", "group.com.apple.", "groups.com.apple.", "systemgroup.com.apple.",
+		"is.workflow.", "group.is.workflow.",
+	} {
+		if strings.HasPrefix(l, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// residueNonAppID 是常见 SDK / 框架 / 通用开发壳的 bundle id，不是已卸载 app 留下的数据。
+func residueNonAppID(id string) bool {
+	l := strings.ToLower(id)
+	for _, p := range []string{
+		"com.github.electron", "com.firebase.", "com.segment.", "org.webkit.playwright",
+		"jetbrains.", "org.sparkle-project.",
+	} {
+		if p == "com.github.electron" || p == "org.webkit.playwright" {
+			if l == p || strings.HasPrefix(l, p+".") {
+				return true
+			}
+			continue
+		}
+		if strings.HasPrefix(l, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// scanActiveLaunchAgents 找 ~/Library/LaunchAgents 里 Program/ProgramArguments[0] 仍存在的 agent：
+// 返回它们的绝对路径集合，并把程序所在 .app / .bundle 的 bundle id 加入已安装索引。
+func scanActiveLaunchAgents(ctx context.Context, env *Env, ix *installedIndex) map[string]bool {
+	active := map[string]bool{}
+	dir := env.expand("~/Library/LaunchAgents")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return active
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasSuffix(strings.ToLower(e.Name()), ".plist") {
+			continue
+		}
+		abs := filepath.Join(dir, e.Name())
+		prog := launchAgentProgram(ctx, env, abs)
+		if prog == "" {
+			continue
+		}
+		prog = env.expand(prog)
+		info, err := os.Stat(prog)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		active[abs] = true
+		if id := bundleIDForExecutable(ctx, env, prog); id != "" {
+			ix.add(id)
+		}
+	}
+	return active
+}
+
+func launchAgentProgram(ctx context.Context, env *Env, plistPath string) string {
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	out, err := env.Run(rctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", plistPath)
+	cancel()
+	if err == nil {
+		var agent struct {
+			Program          string   `json:"Program"`
+			ProgramArguments []string `json:"ProgramArguments"`
+		}
+		if json.Unmarshal(out, &agent) == nil {
+			if agent.Program != "" {
+				return agent.Program
+			}
+			if len(agent.ProgramArguments) > 0 {
+				return agent.ProgramArguments[0]
+			}
+		}
+	}
+	// plist 里有 <data>/<date> 时转 JSON 会失败；逐个 key 用 raw 抽。
+	for _, key := range []string{"Program", "ProgramArguments.0"} {
+		if out, err := plutilExtractRaw(ctx, env, key, plistPath); err == nil {
+			if prog := strings.TrimSpace(string(out)); prog != "" {
+				return prog
+			}
+		}
+	}
+	return ""
+}
+
+// bundleIDForExecutable 从可执行文件路径向上找最近的 .app / .bundle，读它的 CFBundleIdentifier。
+func bundleIDForExecutable(ctx context.Context, env *Env, exe string) string {
+	dir := filepath.Dir(exe)
+	for {
+		lower := strings.ToLower(filepath.Base(dir))
+		if strings.HasSuffix(lower, ".app") || strings.HasSuffix(lower, ".bundle") {
+			if id, err := readBundleIDAny(ctx, env, dir); err == nil && id != "" {
+				return id
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// residuePackage 报告路径是不是以包后缀命名、且真的有 Info.plist 的 .app/.bundle 等；
+// 只是恰好叫 com.gone.app 的数据目录不算（没有 Info.plist）。
+func residuePackage(abs string, isDir bool) bool {
+	lower := strings.ToLower(filepath.Base(abs))
+	matched := false
+	for _, suffix := range []string{".app", ".bundle", ".framework", ".plugin", ".prefpane"} {
+		if strings.HasSuffix(lower, suffix) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return false
+	}
+	if !isDir {
+		return true
+	}
+	for _, rel := range []string{filepath.Join("Contents", "Info.plist"), "Info.plist"} {
+		if info, err := os.Stat(filepath.Join(abs, rel)); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
