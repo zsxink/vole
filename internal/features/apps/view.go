@@ -186,6 +186,7 @@ func (m *Module) appRow(c *ui.Context, t kit.Theme, a core.App) {
 			})
 			if on {
 				m.filesSummary(c, t, a)
+				m.cleanAllButton(c, t, a)
 			}
 			state := kit.Unchecked
 			if on {
@@ -300,6 +301,33 @@ func (m *Module) filesSummary(c *ui.Context, t kit.Theme, a core.App) {
 	})
 	path := a.Path
 	b.OnClick(func() { m.expanded[path] = !open })
+}
+
+// cleanAllButton：选中行里「清理全部数据」快捷按钮。有可勾选个人数据时显示；
+// 未全选时点击全选，已全选时点击恢复默认。
+func (m *Module) cleanAllButton(c *ui.Context, t kit.Theme, a core.App) {
+	fs := m.files[a.Path]
+	if fs == nil || fs.loading || !hasPersonalData(fs.files) {
+		return
+	}
+	active := fs.allSelected()
+	text, label := i18n.T("清理全部数据"), i18n.Tf("清理全部数据（%s）", a.Name)
+	if active {
+		text, label = i18n.T("✓ 已选全部数据"), i18n.Tf("已选全部数据（%s）", a.Name)
+	}
+	b := ui.ButtonBase(c.Key("clean-all")).Label(label).Height(kit.ControlL).Padding(0, 12).
+		Radius(kit.ControlL / 2).TextColor(orange).Shrink(0)
+	if active {
+		b.Background(orange.Alpha(0.16))
+	} else {
+		b.Border(1, orange.Alpha(0.45))
+		if b.Hovered() {
+			b.Background(orange.Alpha(0.12))
+		}
+	}
+	b.Children(func() { ui.Text(c, text).FontSize(kit.TextSecondary).SingleLine() })
+	path := a.Path
+	b.OnClick(func() { m.toggleCleanAll(path) })
 }
 
 // filesList：关联文件逐项。缓存和日志默认勾；个人数据默认不勾、标「个人数据」；系统级只列出、不能勾；

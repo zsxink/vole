@@ -521,3 +521,55 @@ func mustApp(t *testing.T, m *Module, path string) core.App {
 	t.Fatalf("app not found: %s", path)
 	return core.App{}
 }
+
+func TestCleanAllButton(t *testing.T) {
+	be := fakeData()
+	h := newHarness(t, be)
+	h.m.OnActivate()
+	h.drain(100 * time.Millisecond)
+
+	// 未选中的 app 不显示按钮；没有关联文件的 app 也不显示
+	h.click("勾选 Google Chrome")
+	if h.tt.HasText("清理全部数据") {
+		t.Fatal("没有个人数据时不应显示清理全部数据按钮")
+	}
+	h.click("勾选 Google Chrome") // 取消 Chrome
+
+	// 选中 Docker：默认缓存已勾，按钮显示「清理全部数据」
+	h.click("勾选 Docker")
+	h.want("清理全部数据", "5 个文件 · 2.11 GB")
+	if h.m.expanded["/Applications/Docker.app"] {
+		t.Fatal("默认不应展开关联文件列表")
+	}
+
+	// 点击：全选个人数据，列表仍收起，大小更新
+	h.click("清理全部数据（Docker）")
+	h.want("✓ 已选全部数据", "5 个文件 · 81.8 GB")
+	if h.m.expanded["/Applications/Docker.app"] {
+		t.Fatal("点清理全部数据不应自动展开列表")
+	}
+	if h.tt.HasText("~/Library/Containers/com.docker.docker") {
+		t.Fatal("列表未展开时不应显示关联文件明细")
+	}
+
+	// 再点：恢复默认
+	h.click("已选全部数据（Docker）")
+	h.want("清理全部数据", "5 个文件 · 2.11 GB")
+	fs := h.m.files["/Applications/Docker.app"]
+	if fs.sel["/Users/test/Library/Containers/com.docker.docker"] {
+		t.Fatal("恢复默认后个人数据应取消勾选")
+	}
+
+	// 展开后手动勾一项个人数据：不是全选，按钮仍显示「清理全部数据」
+	h.click("展开 Docker 的关联文件")
+	h.click("勾选 ~/Library/Containers/com.docker.docker")
+	h.want("清理全部数据")
+	if h.tt.HasText("✓ 已选全部数据") {
+		t.Fatal("只勾了一部分个人数据，不应显示已选全部数据")
+	}
+	// 点按钮全选，再手动取消一项 → 回到「清理全部数据」
+	h.click("清理全部数据（Docker）")
+	h.want("✓ 已选全部数据")
+	h.click("勾选 ~/.docker/buildx")
+	h.want("清理全部数据")
+}
