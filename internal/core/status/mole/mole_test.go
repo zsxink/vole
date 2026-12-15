@@ -80,6 +80,16 @@ func TestParseFull(t *testing.T) {
 	}
 }
 
+func TestParseFanCount(t *testing.T) {
+	s, err := parse([]byte(`{"collected_at":"2026-12-16T10:00:00Z","thermal":{"fan_count":2}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Thermal.FanCount != 2 {
+		t.Fatalf("FanCount = %d, want 2", s.Thermal.FanCount)
+	}
+}
+
 func TestParseBad(t *testing.T) {
 	for _, in := range []string{"", "not json", `{"cpu":{}}`} {
 		if _, err := parse([]byte(in)); err == nil {

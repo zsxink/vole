@@ -91,6 +91,7 @@ type rawSnapshot struct {
 		GPUTemp      float64 `json:"gpu_temp"`
 		BatteryTemp  float64 `json:"battery_temp"`
 		FanSpeed     int     `json:"fan_speed"`
+		FanCount     int     `json:"fan_count"`
 		SystemPower  float64 `json:"system_power"`
 		AdapterPower float64 `json:"adapter_power"`
 		BatteryPower float64 `json:"battery_power"`
@@ -145,7 +146,7 @@ func parse(line []byte) (status.Snapshot, error) {
 		Proxy:      status.Proxy{Enabled: raw.Proxy.Enabled, Type: raw.Proxy.Type, Host: raw.Proxy.Host},
 		Thermal: status.Thermal{
 			CPUTemp: raw.Thermal.CPUTemp, GPUTemp: raw.Thermal.GPUTemp, BatteryTemp: raw.Thermal.BatteryTemp,
-			FanRPM: raw.Thermal.FanSpeed, SystemPower: raw.Thermal.SystemPower,
+			FanRPM: raw.Thermal.FanSpeed, FanCount: raw.Thermal.FanCount, SystemPower: raw.Thermal.SystemPower,
 			BatteryPower: raw.Thermal.BatteryPower, AdapterPower: raw.Thermal.AdapterPower,
 		},
 		TrashBytes: raw.TrashSize,
