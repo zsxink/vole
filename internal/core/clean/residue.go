@@ -4,7 +4,6 @@ package clean
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"vole/internal/i18n"
 )
 
@@ -21,54 +21,27 @@ type installedIndex struct {
 	vendor map[string]bool // 每个 id 的前两段，如 com.vendor（Group Containers 判断用）
 }
 
-// scanInstalled 扫 AppRoots 下已安装 app 的 bundle id。不存在的根目录忽略；根目录读不了或一个 app 都没扫到时报错。
+// scanInstalled 扫 AppRoots 下已安装 app 的 bundle id。不存在的根目录忽略；根目录或子目录读不了、
+// 或一个 app 都没扫到时报错（宁可不把数据当残留）。.app 本身和沿途目录是符号链接时都跟随。
 func scanInstalled(ctx context.Context, env *Env) (*installedIndex, error) {
 	ix := &installedIndex{ids: map[string]bool{}, vendor: map[string]bool{}}
 	for _, root := range env.AppRoots {
 		root = filepath.Clean(root)
-		if _, err := os.Stat(root); err != nil {
+		info, err := os.Stat(root)
+		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
 			return nil, err
 		}
-		base := strings.Count(root, string(filepath.Separator))
-		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if p == root {
-					return err
-				}
-				if d != nil && d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if p == root {
-				return nil
-			}
-			name := d.Name()
-			isApp := strings.HasSuffix(strings.ToLower(name), ".app")
-			if strings.HasPrefix(name, ".") && !isApp {
-				if d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if isApp && (d.IsDir() || d.Type()&fs.ModeSymlink != 0) {
-				if id, err := readBundleID(ctx, env, p); err == nil && id != "" {
-					ix.add(id)
-				}
-				if d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() && strings.Count(p, string(filepath.Separator))-base >= 3 {
-				return fs.SkipDir
-			}
-			return nil
-		})
+		if !info.IsDir() {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(root)
 		if err != nil {
+			return nil, err
+		}
+		if err := walkApps(ctx, env, real, 0, map[string]bool{}, ix); err != nil {
 			return nil, err
 		}
 	}
@@ -76,6 +49,57 @@ func scanInstalled(ctx context.Context, env *Env) (*installedIndex, error) {
 		return nil, errors.New(i18n.T("没有找到已安装的 app，无法判断卸载残留"))
 	}
 	return ix, nil
+}
+
+// walkApps 递归找 .app（深度 3，同 apps.discover）；不进入 .app 内部；读不了的目录直接报错（fail closed）。
+func walkApps(ctx context.Context, env *Env, dir string, depth int, seen map[string]bool, ix *installedIndex) error {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	if seen[real] {
+		return nil // 符号链接成环
+	}
+	seen[real] = true
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		isApp := strings.HasSuffix(strings.ToLower(name), ".app")
+		if strings.HasPrefix(name, ".") && !isApp {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if isApp {
+			if id, err := readBundleID(ctx, env, p); err == nil && id != "" {
+				ix.add(id)
+			}
+			continue
+		}
+		if depth+1 >= 3 {
+			continue
+		}
+		if e.IsDir() {
+			if err := walkApps(ctx, env, p, depth+1, seen, ix); err != nil {
+				return err
+			}
+			continue
+		}
+		if e.Type()&fs.ModeSymlink != 0 {
+			info, err := os.Stat(p)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				if err := walkApps(ctx, env, p, depth+1, seen, ix); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (ix *installedIndex) add(id string) {
@@ -90,19 +114,17 @@ func (ix *installedIndex) add(id string) {
 	}
 }
 
-// readBundleID 读 .app 的 CFBundleIdentifier。
+// readBundleID 读 .app 的 CFBundleIdentifier。用 plutil -extract raw：Info.plist 里有 <data>/<date> 时
+// 转 JSON 会失败，只取这个 key 没这个问题。
 func readBundleID(ctx context.Context, env *Env, appPath string) (string, error) {
-	out, err := env.Run(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-",
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := env.Run(rctx, "/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-",
 		filepath.Join(appPath, "Contents", "Info.plist"))
 	if err != nil {
 		return "", err
 	}
-	var m map[string]any
-	if err := json.Unmarshal(out, &m); err != nil {
-		return "", err
-	}
-	s, _ := m["CFBundleIdentifier"].(string)
-	return strings.TrimSpace(s), nil
+	return strings.TrimSpace(string(out)), nil
 }
 
 // owns 报告候选 id 是否属于已安装 app：相等或互为父子 bundle id（com.foo.app 与 com.foo.app.helper）。
@@ -220,10 +242,11 @@ func residueCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
 			if !isDir && !isFile {
 				continue
 			}
-			id, ok := residueID(root.kind, raw, isFile)
+			origID, ok := residueID(root.kind, raw, isFile)
 			if !ok {
 				continue
 			}
+			id := strings.ToLower(origID)
 			if root.kind == residuePlain && root.rel == "Library/Application Support" && isDir && hasElectronLeaf(abs) {
 				continue // 顶层是 Electron 缓存目录：和「App 缓存 › App 网页缓存」重复
 			}
@@ -231,10 +254,13 @@ func residueCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
 				continue
 			}
 			group := root.kind == residueGroup
+			if root.rel == "Library/Containers" && (id == "com.tencent.xinwechat" || id == "com.tencent.weworkmac") {
+				continue // 通讯工具类目已覆盖这些容器里的日志和缓存，不重复列出
+			}
 			if ix.owns(id) || (group && ix.ownsGroup(id)) {
 				continue
 			}
-			if protectedName(id) || protectedName(raw) || protectedPath(abs, env.Home) || whitelisted(abs, env) {
+			if protectedName(origID) || protectedName(id) || protectedName(raw) || protectedPath(abs, env.Home) || whitelisted(abs, env) {
 				continue
 			}
 			if validatePath(abs, env, true) != nil {
@@ -297,7 +323,6 @@ func residueID(kind residueKind, raw string, isFile bool) (string, bool) {
 		}
 		id = strings.TrimSuffix(raw, ".plist")
 	}
-	id = strings.ToLower(id)
 	if !bundleLike.MatchString(id) {
 		return "", false
 	}

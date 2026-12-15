@@ -265,3 +265,152 @@ func TestResidueReinstalledBeforeRunSkipped(t *testing.T) {
 		t.Fatal("重装后原数据应保留")
 	}
 }
+
+func TestScanInstalledFollowsSymlinks(t *testing.T) {
+	f := newFakeEnv(t)
+	realRoot := filepath.Join(t.TempDir(), "Applications")
+	writeApp(t, realRoot, "Foo.app", "com.example.foo")
+	linkRoot := filepath.Join(t.TempDir(), "AppsLink")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Fatal(err)
+	}
+	f.AppRoots = []string{linkRoot}
+	ix, err := scanInstalled(context.Background(), f.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ix.owns("com.example.foo") {
+		t.Fail()
+	}
+
+	ext := filepath.Join(t.TempDir(), "Vendor")
+	writeApp(t, ext, "Bar.app", "com.example.bar")
+	if err := os.Symlink(ext, filepath.Join(realRoot, "Vendor")); err != nil {
+		t.Fatal(err)
+	}
+	ix, err = scanInstalled(context.Background(), f.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ix.owns("com.example.bar") {
+		t.Fatal("符号链接的沿途目录也要跟随，找到里面的 app")
+	}
+}
+
+func TestReadBundleIDHandlesDataAndDate(t *testing.T) {
+	f := newFakeEnv(t)
+	app := filepath.Join(t.TempDir(), "Weird.app")
+	if err := os.MkdirAll(filepath.Join(app, "Contents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.example.weird</string>
+<key>SomeData</key><data>AQID</data>
+<key>SomeDate</key><date>2020-01-01T00:00:00Z</date>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.AppRoots = []string{filepath.Dir(app)}
+	ix, err := scanInstalled(context.Background(), f.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ix.owns("com.example.weird") {
+		t.Fatal("Info.plist 含 data/date 也要能读出 bundle id")
+	}
+}
+
+func TestScanInstalledUnreadableSubdirFailsClosed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录权限限制")
+	}
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Foo.app", "com.example.foo")
+	hidden := filepath.Join(f.AppRoots[0], "Hidden")
+	if err := os.MkdirAll(hidden, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hidden, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hidden, 0o755) })
+	if _, err := scanInstalled(context.Background(), f.Env); err == nil {
+		t.Fatal("AppRoots 下读不了的子目录应让整个扫描报错")
+	}
+}
+
+func TestResidueProtectedNamesKeepCase(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	paths := []string{
+		"Library/Preferences/com.panic.Nova.plist",
+		"Library/Preferences/ByHost/com.panic.Nova.12345678-1234-1234-1234-123456789ABC.plist",
+		"Library/Group Containers/group.com.perplexity.Perplexity/x",
+		"Library/Saved Application State/com.macromates.TextMate.savedState/x",
+		"Library/Cookies/com.panic.Nova.binarycookies",
+		"Library/LaunchAgents/com.panic.Nova.plist",
+	}
+	for _, rel := range paths {
+		if strings.Contains(rel, ".plist") || strings.Contains(rel, ".binarycookies") {
+			if !strings.Contains(rel, "/x") {
+				f.file(t, rel, 1000)
+				continue
+			}
+		}
+		f.file(t, rel+"/blob", 1000)
+	}
+	res := scanAll(t, f)
+	cat, _ := categoryOf(res, CatResidue)
+	for _, it := range cat.Items {
+		t.Fatalf("受保护的大小写敏感项不该列出：%s", it.ID)
+	}
+}
+
+func TestResidueCommsContainersNotDuplicated(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	f.file(t, "Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/log/a.log", 1000)
+	f.file(t, "Library/Containers/com.tencent.WeWorkMac/Data/x", 1000)
+	res := scanAll(t, f)
+	cat, _ := categoryOf(res, CatResidue)
+	for _, it := range cat.Items {
+		if strings.Contains(it.Path, "com.tencent.xinWeChat") || strings.Contains(it.Path, "com.tencent.WeWorkMac") {
+			t.Fatalf("通讯工具已覆盖的容器不该在卸载残留重复列出：%s", it.ID)
+		}
+	}
+}
+
+func TestResidueGroupTeamPrefix(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	f.file(t, "Library/Group Containers/ABCDE12345.com.gone.team/x", 1000)
+	res := scanAll(t, f)
+	it := mustFind(t, res, "residue.bundles:~/Library/Group Containers/ABCDE12345.com.gone.team")
+	if it.Group != "com.gone.team" {
+		t.Fatalf("团队 ID 前缀应还原：%q", it.Group)
+	}
+}
+
+func TestResidueReinstalledMidBatchSkipped(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	f.file(t, "Library/Preferences/com.gone.one.plist", 2000)
+	two := f.file(t, "Library/Preferences/com.gone.two.plist", 1000)
+	res := scanAll(t, f)
+	one := mustFind(t, res, "residue.bundles:~/Library/Preferences/com.gone.one.plist")
+	second := mustFind(t, res, "residue.bundles:~/Library/Preferences/com.gone.two.plist")
+	rep := Run(context.Background(), f.Env, []Item{one, second}, RunOptions{Progress: func(done, total int, o Outcome) {
+		if done == 1 {
+			writeApp(t, f.AppRoots[0], "Returned.app", "com.gone.two")
+		}
+	}})
+	if len(rep.Outcomes) != 2 || rep.Outcomes[0].Status != StatusDone || rep.Outcomes[1].Status != StatusSkipped {
+		t.Fatalf("批量清理中重装 app 后，后续项应跳过：%+v", rep.Outcomes)
+	}
+	if !exists(two) {
+		t.Fatal("重装后数据应保留")
+	}
+}

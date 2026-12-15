@@ -101,7 +101,8 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 
 	// 1. 仍符合规则
 	cands, ok := eligible[rule.ID]
-	if !ok {
+	// Custom 规则依赖外部状态（如已安装 app 列表），每项删前重新算，不缓存整批结果
+	if !ok || rule.Custom != nil {
 		list, err := candidates(ctx, env, rule)
 		if err != nil {
 			return skip(i18n.T("无法确认是否仍符合规则：") + err.Error())
@@ -110,7 +111,9 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 		for _, c := range list {
 			cands[c.Path] = c
 		}
-		eligible[rule.ID] = cands
+		if rule.Custom == nil {
+			eligible[rule.ID] = cands
+		}
 	}
 	c, ok := cands[it.Path]
 	if !ok {
