@@ -444,3 +444,80 @@ func newRealHarness(t *testing.T) *harness {
 	}, 1194, 676)
 	return h
 }
+
+func TestCleanAllSelectionLogic(t *testing.T) {
+	be := fakeData()
+	h := newHarness(t, be)
+	h.m.OnActivate()
+	h.drain(100 * time.Millisecond)
+	h.click("勾选 Docker")
+
+	fs := h.m.files["/Applications/Docker.app"]
+	if fs == nil || fs.loading {
+		t.Fatal("Docker 关联文件应已加载")
+	}
+	if !hasPersonalData(fs.files) {
+		t.Fatal("Docker 应有个人数据")
+	}
+	if fs.allSelected() {
+		t.Fatal("默认只勾缓存，不应是全选")
+	}
+
+	// 全选：缓存、个人数据都勾，系统级不碰
+	h.m.toggleCleanAll("/Applications/Docker.app")
+	h.tt.Frame()
+	for _, f := range fs.files {
+		want := selectableFile(f)
+		if fs.sel[f.Path] != want {
+			t.Fatalf("%s sel=%v want %v", f.Path, fs.sel[f.Path], want)
+		}
+	}
+	if !fs.allSelected() {
+		t.Fatal("全选后 allSelected 应为 true")
+	}
+	h.want("5 个文件 · 81.8 GB")
+	if got := len(h.m.pickedFiles(mustApp(t, h.m, "/Applications/Docker.app"))); got != 4 {
+		t.Fatalf("应勾 4 个可清理项，实际 %d", got)
+	}
+
+	// 再点一次：恢复默认（缓存勾、个人数据不勾、系统级不勾）
+	h.m.toggleCleanAll("/Applications/Docker.app")
+	h.tt.Frame()
+	for _, f := range fs.files {
+		want := selectableFile(f) && f.Default
+		if fs.sel[f.Path] != want {
+			t.Fatalf("恢复默认后 %s sel=%v want %v", f.Path, fs.sel[f.Path], want)
+		}
+	}
+	if fs.allSelected() {
+		t.Fatal("恢复默认后 allSelected 应为 false")
+	}
+	h.want("5 个文件 · 2.11 GB")
+
+	// 没有个人数据的 app：hasPersonalData 为 false
+	be.files["/Applications/CacheOnly.app"] = []core.File{
+		file("~/Library/Caches/com.test.cacheonly", core.KindCache, 1000, ""),
+		file("/Library/PrivilegedHelperTools/com.test.cacheonly", core.KindSystem, 0, ""),
+	}
+	if hasPersonalData(be.files["/Applications/CacheOnly.app"]) {
+		t.Fatal("只有缓存和系统级项不算有个人数据")
+	}
+	// 默认全勾时 allSelected 从一开始就是 true
+	all := &filesState{sel: map[string]bool{}}
+	all.files = []core.File{{Path: "/x", Kind: core.KindData, Default: true}}
+	all.sel["/x"] = true
+	if !all.allSelected() {
+		t.Fatal("可勾选项都已勾时 allSelected 应为 true")
+	}
+}
+
+func mustApp(t *testing.T, m *Module, path string) core.App {
+	t.Helper()
+	for _, a := range m.apps {
+		if a.Path == path {
+			return a
+		}
+	}
+	t.Fatalf("app not found: %s", path)
+	return core.App{}
+}

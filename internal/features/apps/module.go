@@ -296,6 +296,57 @@ func (m *Module) pickedFiles(a core.App) []core.File {
 	return out
 }
 
+// selectableFile：能勾的关联文件（缓存、个人数据）；系统级不参与。
+func selectableFile(f core.File) bool {
+	return f.Kind == core.KindCache || f.Kind == core.KindData
+}
+
+// hasPersonalData：关联文件里有可勾选的个人数据。
+func hasPersonalData(files []core.File) bool {
+	for _, f := range files {
+		if f.Kind == core.KindData {
+			return true
+		}
+	}
+	return false
+}
+
+// allSelected：至少有一个可勾选项，且所有可勾选项都已勾。
+func (fs *filesState) allSelected() bool {
+	seen := false
+	for _, f := range fs.files {
+		if !selectableFile(f) {
+			continue
+		}
+		seen = true
+		if !fs.sel[f.Path] {
+			return false
+		}
+	}
+	return seen
+}
+
+// toggleCleanAll：未全选时勾上全部可清理项（含个人数据）；已全选时逐项恢复默认勾选。
+func (m *Module) toggleCleanAll(appPath string) {
+	fs := m.files[appPath]
+	if fs == nil || fs.loading {
+		return
+	}
+	if fs.allSelected() {
+		for _, f := range fs.files {
+			if selectableFile(f) {
+				fs.sel[f.Path] = f.Default
+			}
+		}
+		return
+	}
+	for _, f := range fs.files {
+		if selectableFile(f) {
+			fs.sel[f.Path] = true
+		}
+	}
+}
+
 func sizeOf(files []core.File) int64 {
 	var n int64
 	for _, f := range files {
