@@ -645,4 +645,9 @@ var en = map[string]string{
 	"已忽略的命令": "Ignored commands",
 	"取消忽略":   "Stop Ignoring",
 	"失控":     "Runaway",
+	"卸载残留":   "Uninstall leftovers",
+	"对应 app 已不在安装列表里，也可能是命令行工具或系统组件的数据；确认不再需要再清理，会移到废纸篓。": "The app isn't in the installed list anymore; this could also belong to a command-line tool or system component. Confirm you no longer need it — it will be moved to the Trash.",
+	"已卸载 app 留下的数据，默认不勾，确认后再清理":                           "Data left behind by uninstalled apps. Unchecked by default — review before cleaning",
+	"没有找到已安装的 app，无法判断卸载残留":                               "No installed apps found; cannot identify uninstall leftovers",
+	"无法读取进程列表，无法判断卸载残留":                                   "Couldn't read the process list; cannot identify uninstall leftovers",
 }

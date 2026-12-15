@@ -28,6 +28,7 @@ var (
 		core.CatSystem:  kit.LineIcon(`<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>`),
 		core.CatAI:      kit.LineIcon(`<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="M19 16l.7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7L19 16Z"/>`),
 		core.CatComms:   kit.LineIcon(`<path d="M4 5.5h16v10H10l-4.5 3.5v-3.5H4v-10Z"/>`),
+		core.CatResidue: kit.LineIcon(`<path d="M5 7h14l-1 13H6L5 7Z"/><path d="M9 7V4h6v3"/><path d="M10 11v5M14 11v5"/>`),
 	}
 	catNotes = map[string]string{
 		core.CatDev:     i18n.T("npm / uv / Go / CocoaPods 等开发缓存，下次构建时会重新下载"),
@@ -39,6 +40,7 @@ var (
 		core.CatSystem:  i18n.T("macOS 系统缓存，会自动重建"),
 		core.CatAI:      i18n.T("AI 应用的临时缓存，对话、项目和本地模型会保留"),
 		core.CatComms:   i18n.T("聊天 App 缓存，旧图片视频清理后需重新下载，过期内容无法找回"),
+		core.CatResidue: i18n.T("已卸载 app 留下的数据，默认不勾，确认后再清理"),
 	}
 	closeIcon  = kit.CloseIcon
 	folderIcon = kit.FolderIcon

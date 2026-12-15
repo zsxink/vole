@@ -550,3 +550,29 @@ func TestArtScenes(t *testing.T) {
 	h2.want("没有发现可以清理的内容")
 	h2.snapshot("clean-empty")
 }
+
+func TestResidueCategoryRegistered(t *testing.T) {
+	found := false
+	for _, c := range core.Categories() {
+		if c.ID == core.CatResidue {
+			found = c.Title == "卸载残留"
+		}
+	}
+	if !found {
+		t.Fatal("Categories() 应包含卸载残留类目")
+	}
+	if catIcons[core.CatResidue] == nil || catNotes[core.CatResidue] == "" {
+		t.Fatal("卸载残留类目应有图标和说明")
+	}
+	it := item(core.CatResidue, "residue.bundles:~/Library/Preferences/com.gone.pref.plist", "卸载残留", 1000, false, "")
+	it.Group, it.Disposal, it.Target = "com.gone.pref", core.ToTrash, core.Whole
+	res := &core.ScanResult{Categories: []core.CategoryResult{{
+		ID: core.CatResidue, Title: "卸载残留", Items: []core.Item{it}, Size: 1000,
+	}}}
+	be := &fakeBackend{res: res}
+	h := newHarness(t, be)
+	h.m.res, h.m.phase = res, phaseResults
+	h.m.expanded[core.CatResidue] = true
+	h.tt.Frame()
+	h.want("卸载残留", "com.gone.pref · 卸载残留", "需确认", "~/Library/Preferences/com.gone.pref.plist")
+}
