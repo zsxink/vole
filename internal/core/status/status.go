@@ -94,6 +94,7 @@ type Battery struct {
 // Thermal 温度（℃）与功耗（W），0 = 拿不到。
 type Thermal struct {
 	CPUTemp, GPUTemp, BatteryTemp float64
+	DiskTemp                      float64 // 内置 SSD 温度；0 = 拿不到
 	FanRPM                        int
 	SystemPower, BatteryPower     float64
 	AdapterPower                  float64
