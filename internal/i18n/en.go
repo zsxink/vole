@@ -499,6 +499,7 @@ var en = map[string]string{
 	"网络":              "Network",
 	"以太网":             "Ethernet",
 	"健康 %d%%":         "Health %d%%",
+	"健康%d%%":          "Health%d%%",
 	"电池":              "Battery",
 	"功耗 %.1f W":       "Power %.1f W",
 	"高占用进程":           "Top Processes",

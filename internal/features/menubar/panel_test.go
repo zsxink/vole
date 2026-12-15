@@ -42,7 +42,7 @@ func frame(n int, full, battery bool) core.Snapshot {
 	s.Thermal.DiskTemp, s.Thermal.SystemPower = 34, 11.4
 	s.GPUs = []core.GPU{{Name: "Apple M1 Pro", Usage: 42, Cores: 16}}
 	if battery {
-		s.Batteries = []core.Battery{{Percent: 44, Status: "discharging", TimeLeft: "1:03", Health: "Good", Cycles: 327, Capacity: 81}}
+		s.Batteries = []core.Battery{{Percent: 44, Status: "discharging", TimeLeft: "1:03", Health: "Good", Cycles: 327, Capacity: 100}}
 	}
 	s.TopProcs = []core.Proc{
 		{PID: 152, Name: "WindowServer", CPU: 7.6, MemBytes: 138e6},
@@ -254,7 +254,7 @@ func TestPanelLifecycleAndData(t *testing.T) {
 		"压力 正常", "交换空间 16.8 GB", // 内存
 		"34°C", "92", "可用 37.0 GB", "总容量 494 GB", // 磁盘：温度在上，总容量在下
 		"Wi-Fi", "1.59", "MB/s", "↑ 91K · ↓ 1.5M", // 网络：上下行合计
-		"健康 81%", "44", "可用 1:03", "功耗 11.4 W", // 电池
+		"健康100%", "44", "可用 1:03", "功耗 11.4 W", // 电池
 		"replayd", "80.5%", "ChatGPT", "359 MB", "opendirectoryd", // 前 3 个按 CPU
 		"清理观察", "已清出 15.5 GB · 共 4 次")
 	h.wantNot("采集中…", "WindowServer", "CPU 最高 replayd 80.5%")
@@ -290,6 +290,22 @@ func TestPanelLifecycleAndData(t *testing.T) {
 }
 
 // 台式机：确认没有电池后电池卡收起，最后一行只留网络；没有清理记录时不显示「清理观察」。
+// 电池健康度到 100% 时，右上标签变长，不能把「电池」标题挤成省略号。
+func TestBatteryTitleVisibleAtFullHealth(t *testing.T) {
+	h := newHarness(t, Login{}, true, fsops.Freed{})
+	h.p.Show()
+	close(h.src.gate)
+	h.drain(300 * time.Millisecond)
+	r, ok := h.tt.Find("电池")
+	if !ok {
+		t.Fatal("看不到电池卡片标题")
+	}
+	if r.W < 26 {
+		t.Fatalf("「电池」标题被挤没了：%v", r)
+	}
+	h.p.Hide()
+}
+
 func TestPanelNoBatteryNoRecords(t *testing.T) {
 	h := newHarness(t, Login{Enabled: func() bool { return false }, Set: func(bool) error { return nil }}, false, fsops.Freed{})
 	h.p.Show()

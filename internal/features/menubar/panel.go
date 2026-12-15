@@ -446,7 +446,8 @@ func (p *Panel) batteryCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 	}
 	tag := ""
 	if b != nil && b.Capacity > 0 {
-		tag = fmt.Sprintf(i18n.T("健康 %d%%"), b.Capacity)
+		// 半宽卡片里「健康 100%」会把标题挤成省略号，去掉空格给标题让位。
+		tag = fmt.Sprintf(i18n.T("健康%d%%"), b.Capacity)
 	}
 	ui2.Card(c, t, ui2.Compact, "battery", ui2.BatteryIcon, i18n.T("电池"), tag, 1, func() {
 		if b == nil {

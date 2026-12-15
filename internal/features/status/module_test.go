@@ -368,4 +368,15 @@ func TestDiskCardShowsTemperature(t *testing.T) {
 	h.push(step{snap: s}, 1)
 	h.want("59°C", "34°C", "总容量 494 GB")
 	h.wantNot("0°C", "494 GB · 34°C")
+	used, ok := h.tt.Find("已用 457 GB · 92%")
+	if !ok {
+		t.Fatalf("找不到已用行：%q", h.tt.Texts())
+	}
+	total, ok := h.tt.Find("总容量 494 GB")
+	if !ok {
+		t.Fatalf("找不到总容量行：%q", h.tt.Texts())
+	}
+	if total.Y <= used.Y {
+		t.Fatalf("总容量应在已用下面：已用 %v，总容量 %v", used, total)
+	}
 }
