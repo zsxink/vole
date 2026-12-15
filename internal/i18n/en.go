@@ -416,7 +416,7 @@ var en = map[string]string{
 	"还有 %d 个 App…":       "%d more apps…",
 	"：app 本体":            ": the app itself",
 	" + %d 个关联文件":        " + %d related files",
-	"包括 %d 项个人数据：重装 app 后找不回，确认不再需要再移除。":               "Includes %d personal data items: reinstalling the app won't bring them back, so remove them only if you no longer need them.",
+	"包括 %d 项个人数据（约 %s）：重装 app 后找不回，确认不再需要再移除。":         "Includes %d personal data items (~%s): reinstalling the app won't bring them back, so remove them only if you no longer need them.",
 	" 正在运行：会先正常退出，5 秒内没退出就强制结束，还退不掉就跳过不删。未保存的更改可能会丢失。": " (running): will be quit normally first, force-quit if still open after 5 seconds, and skipped if it still won't quit. Unsaved changes may be lost.",
 	" 需要管理员权限：系统会弹出密码框（第一次还会询问是否允许 Vole 控制「访达」）。":      " (requires administrator privileges): macOS will ask for your password (the first time, it also asks whether Vole may control Finder).",
 	"全部移到废纸篓，可以从废纸篓找回；空间要清空废纸篓后才释放。":                   "Everything goes to the Trash and can be restored from there; the space is freed only after you empty the Trash.",

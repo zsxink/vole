@@ -294,7 +294,7 @@ func TestSelectFilesConfirmRunDone(t *testing.T) {
 
 	// 确认框：先取消，什么都不动
 	h.click("移除")
-	h.want("移除 3 个 App？", "Docker：app 本体 + 2 个关联文件", "包括 1 项个人数据", "正在运行：会先正常退出",
+	h.want("移除 3 个 App？", "Docker：app 本体 + 2 个关联文件", "包括 1 项个人数据（约 792 KB）", "正在运行：会先正常退出",
 		"需要管理员权限：系统会弹出密码框", "全部移到废纸篓", "退出并移除")
 	h.snapshot("06-confirm")
 	h.click("取消")
@@ -572,4 +572,16 @@ func TestCleanAllButton(t *testing.T) {
 	h.want("✓ 已选全部数据")
 	h.click("勾选 ~/.docker/buildx")
 	h.want("清理全部数据")
+}
+
+func TestConfirmShowsPersonalDataSize(t *testing.T) {
+	be := fakeData()
+	h := newHarness(t, be)
+	h.m.OnActivate()
+	h.drain(100 * time.Millisecond)
+	h.click("勾选 Docker")
+	h.click("清理全部数据（Docker）")
+	h.click("移除")
+	h.want("包括 3 项个人数据（约 79.7 GB）", "重装 app 后找不回")
+	h.click("取消")
 }

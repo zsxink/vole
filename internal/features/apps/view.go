@@ -446,6 +446,7 @@ func (m *Module) confirmDialog(c *ui.Context, t kit.Theme) {
 	sel := m.selected()
 	var running, admin []string
 	var data int
+	var dataSize int64
 	for _, a := range sel {
 		if a.Running {
 			running = append(running, a.Name)
@@ -456,6 +457,7 @@ func (m *Module) confirmDialog(c *ui.Context, t kit.Theme) {
 		for _, f := range m.pickedFiles(a) {
 			if f.Kind == core.KindData {
 				data++
+				dataSize += f.Size
 			}
 		}
 	}
@@ -495,7 +497,7 @@ func (m *Module) confirmDialog(c *ui.Context, t kit.Theme) {
 					line(text+i18n.T("（")+kit.HumanSize(a.Size+sizeOf(files))+i18n.T("）"), t.Text)
 				}
 				if data > 0 {
-					line(fmt.Sprintf(i18n.T("包括 %d 项个人数据：重装 app 后找不回，确认不再需要再移除。"), data), orange)
+					line(fmt.Sprintf(i18n.T("包括 %d 项个人数据（约 %s）：重装 app 后找不回，确认不再需要再移除。"), data, kit.HumanSize(dataSize)), orange)
 				}
 				if len(running) > 0 {
 					line(strings.Join(running, i18n.T("、"))+i18n.T(" 正在运行：会先正常退出，5 秒内没退出就强制结束，还退不掉就跳过不删。未保存的更改可能会丢失。"), red)
