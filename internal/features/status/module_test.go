@@ -211,10 +211,39 @@ func TestFramesFillCardsProgressively(t *testing.T) {
 	h.push(step{snap: fullFrame()}, 1)
 	h.pushProcs(sampleProcs(50))
 	h.want("69", "良好", "CPU 负载偏高，磁盘快满了", "44", "可用 1:03", "健康 81%", "327 次循环 · 31°C · 状况 Good",
-		"占用需要管理员权限才能读取", "当前权限下读不到风扇转速", "Apple M1 Pro", "压力 正常",
+		"读不到 GPU 占用", "没有读到风扇转速", "Apple M1 Pro", "压力 正常",
 		"replayd")
 	h.wantNot("采集中…", "0 RPM", "0°C")
 	h.snapshot("03-full")
+}
+
+func TestFanCardShowsZeroRPMWhenFanPresent(t *testing.T) {
+	h := newHarness(t)
+	h.m.OnActivate()
+	s := fullFrame()
+	s.Thermal = core.Thermal{FanRPM: 0, FanCount: 1}
+	h.push(step{snap: s}, 1)
+	h.want("风扇停转")
+	h.wantNot("没有读到风扇转速")
+	found := false
+	for _, text := range h.tt.Texts() {
+		if text == "0" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("风扇转速应显示 0；当前文字：%q", h.tt.Texts())
+	}
+}
+
+func TestGPUCardShowsUsageWhenAvailable(t *testing.T) {
+	h := newHarness(t)
+	h.m.OnActivate()
+	s := fullFrame()
+	s.GPUs = []core.GPU{{Name: "Apple M5", Usage: 23, Cores: 10}}
+	h.push(step{snap: s}, 1)
+	h.want("23")
+	h.wantNot("读不到 GPU 占用")
 }
 
 func TestStopsWhenHiddenAndResumes(t *testing.T) {

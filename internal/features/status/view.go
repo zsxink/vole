@@ -135,7 +135,7 @@ func (m *Module) gpuCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 			ui2.Footer(c, t, "")
 		case g.Usage < 0:
 			ui2.Value(c, t, ui2.Large, ui2.Dash, "%", "")
-			ui2.Note(c, t, i18n.T("占用需要管理员权限才能读取"))
+			ui2.Note(c, t, i18n.T("读不到 GPU 占用"))
 			ui2.Footer(c, t, fmt.Sprintf(i18n.T("%d GPU 核"), g.Cores), g.Name)
 		default:
 			ui2.Value(c, t, ui2.Large, fmt.Sprintf("%.0f", g.Usage), "%", "")
@@ -232,15 +232,19 @@ func (m *Module) netCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 // fanCard 只读：转速拿不到（非 root、或 Apple 芯片读不到）显示「—」，不显示成 0。
 func (m *Module) fanCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 	ui2.Card(c, t, ui2.Large, "fan", ui2.FanIcon, i18n.T("风扇"), "", 1, func() {
-		if s.Thermal.FanRPM > 0 {
+		if s.Thermal.FanCount > 0 {
 			ui2.Value(c, t, ui2.Large, fmt.Sprint(s.Thermal.FanRPM), "RPM", "")
-			ui2.Note(c, t, "")
+			if s.Thermal.FanRPM == 0 {
+				ui2.Note(c, t, i18n.T("风扇停转"))
+			} else {
+				ui2.Note(c, t, "")
+			}
 			ui2.Footer(c, t, i18n.T("由 macOS 调节"))
 			return
 		}
 		ui2.Value(c, t, ui2.Large, ui2.Dash, "RPM", "")
 		if m.full {
-			ui2.Note(c, t, i18n.T("当前权限下读不到风扇转速"))
+			ui2.Note(c, t, i18n.T("没有读到风扇转速"))
 		} else {
 			ui2.Note(c, t, ui2.Waiting)
 		}
