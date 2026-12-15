@@ -29,6 +29,7 @@ const (
 	CatSystem  = "system"
 	CatAI      = "ai"
 	CatComms   = "comms"
+	CatResidue = "residue"
 )
 
 // xcodeProcs 在运行时不清 Xcode 相关的缓存（Mole lib/core/app_protection.sh:62 的进程表）。
@@ -46,6 +47,7 @@ func Categories() []CategoryDef {
 		{ID: CatBrowser, Title: i18n.T("浏览器缓存"), Rules: browserRules()},
 		{ID: CatComms, Title: i18n.T("通讯工具"), Rules: commsRules()},
 		{ID: CatTrash, Title: i18n.T("废纸篓"), Rules: trashRules()},
+		{ID: CatResidue, Title: i18n.T("卸载残留"), Rules: residueRules()},
 	}
 }
 

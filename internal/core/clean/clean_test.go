@@ -160,8 +160,8 @@ func TestScanFindsMVPCategories(t *testing.T) {
 	f.procs.BundleIDs["com.running.app"] = "/Applications/Running.app"
 	res := scanAll(t, f)
 
-	if len(res.Categories) != 9 {
-		t.Fatalf("应有 9 个类别：%d", len(res.Categories))
+	if len(res.Categories) != 10 {
+		t.Fatalf("应有 10 个类别：%d", len(res.Categories))
 	}
 	for _, id := range []string{"dev.uv:~/.cache/uv", "dev.npm:~/.npm/_cacache", "dev.gobuild:~/Library/Caches/go-build",
 		"dev.cocoapods:~/Library/Caches/CocoaPods", "xcode.derived:~/Library/Developer/Xcode/DerivedData",
@@ -625,7 +625,7 @@ func TestScanProgressAndLastClean(t *testing.T) {
 			started[title] = true
 		}
 	}})
-	if err != nil || len(started) != 9 || len(done) != 9 || !done["开发者缓存"] {
+	if err != nil || len(started) != 10 || len(done) != 10 || !done["开发者缓存"] {
 		t.Fatalf("进度回调：%v %v %v", err, started, done)
 	}
 
