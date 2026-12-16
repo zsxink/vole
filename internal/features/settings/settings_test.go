@@ -3,6 +3,7 @@
 package settings
 
 import (
+	"context"
 	"errors"
 	"image/png"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	corefan "vole/internal/core/fan"
 	store "vole/internal/core/settings"
 	"vole/internal/core/sysenv"
 	"vole/internal/i18n"
@@ -29,6 +31,13 @@ type harness struct {
 	loginOn  bool
 	loginErr error
 	system   i18n.Lang // 「跟随系统」时系统语言会解析成什么
+
+	fanState   corefan.State
+	fanErr     error
+	fanInstall int
+	fanRemove  int
+	fanPending func()
+	fanRun     func(func())
 }
 
 func newHarness(t *testing.T, login Login) *harness {
@@ -42,6 +51,7 @@ func newHarness(t *testing.T, login Login) *harness {
 			return nil
 		}}
 	}
+	h.fanRun = func(fn func()) { fn() }
 	h.p = New(Options{Path: h.path, FDA: func() sysenv.Access { return h.fda }, OpenFDA: func() { h.fdaOpens++ },
 		Login: login, Relaunch: func() { h.relaunch++ },
 		Resolve: func(choice string) i18n.Lang {
@@ -49,7 +59,28 @@ func newHarness(t *testing.T, login Login) *harness {
 				return h.system
 			}
 			return i18n.Lang(choice)
-		}})
+		},
+		FanHelper: &FanHelper{
+			Status: func() corefan.HelperStatus { return corefan.HelperStatus{State: h.fanState, Err: h.fanErr} },
+			Install: func(context.Context) error {
+				h.fanInstall++
+				if h.fanErr != nil {
+					return h.fanErr
+				}
+				h.fanState = corefan.StateRunning
+				return nil
+			},
+			Remove: func(context.Context) error {
+				h.fanRemove++
+				if h.fanErr != nil {
+					return h.fanErr
+				}
+				h.fanState = corefan.StateNotInstalled
+				return nil
+			},
+			Run: func(fn func()) { h.fanRun(fn) },
+		},
+	})
 	t1 := kit.Earth()
 	// 套一层主窗口的背景，截图才像在窗口里弹出
 	h.tt = ui.NewTester(func(c *ui.Context) {
@@ -67,6 +98,15 @@ func (h *harness) want(texts ...string) {
 	for _, s := range texts {
 		if !h.tt.HasText(s) {
 			h.t.Fatalf("应有 %q；当前：%q", s, h.tt.Texts())
+		}
+	}
+}
+
+func (h *harness) wantNot(texts ...string) {
+	h.t.Helper()
+	for _, s := range texts {
+		if h.tt.HasText(s) {
+			h.t.Fatalf("不应有 %q；当前：%q", s, h.tt.Texts())
 		}
 	}
 }
@@ -197,6 +237,77 @@ func TestLoginSwitch(t *testing.T) {
 	if d.p.loginOn || d.p.loginErr != "" {
 		t.Fatal("置灰时点了不该有反应")
 	}
+}
+
+func TestFanHelperRow(t *testing.T) {
+	skipUnlessChinese(t)
+	h := newHarness(t, Login{})
+	h.want("风扇助手", "调节风扇转速需要管理员授权安装后台助手，安装一次后切换模式不再询问。", "未安装", "安装")
+
+	// 安装 → 已安装 + 移除
+	h.click("安装")
+	if h.fanInstall != 1 || h.fanState != corefan.StateRunning {
+		t.Fatalf("install = %d, state = %v", h.fanInstall, h.fanState)
+	}
+	h.want("已安装", "移除")
+	h.wantNot("未安装")
+
+	// 移除 → 未安装
+	h.click("移除")
+	if h.fanRemove != 1 || h.fanState != corefan.StateNotInstalled {
+		t.Fatalf("remove = %d, state = %v", h.fanRemove, h.fanState)
+	}
+	h.want("未安装", "安装")
+
+	// 需要更新
+	h.fanState = corefan.StateOutdated
+	h.p.Open()
+	h.tt.Frame()
+	h.want("需要更新", "重新安装", "移除")
+	h.click("重新安装")
+	if h.fanInstall != 2 || h.fanState != corefan.StateRunning {
+		t.Fatalf("reinstall = %d, state = %v", h.fanInstall, h.fanState)
+	}
+	h.want("已安装", "移除")
+
+	// 未运行
+	h.fanState = corefan.StateStopped
+	h.p.Open()
+	h.tt.Frame()
+	h.want("未运行", "重新安装", "移除")
+}
+
+func TestFanHelperErrorAndCancel(t *testing.T) {
+	skipUnlessChinese(t)
+	h := newHarness(t, Login{})
+	h.fanErr = errors.New("boom")
+	h.p.Open()
+	h.tt.Frame()
+	h.click("安装")
+	h.want("操作失败：boom", "未安装", "安装")
+
+	// 用户取消管理员授权：不显示错误
+	h.fanErr = corefan.ErrCanceled
+	h.click("安装")
+	if h.tt.HasText("操作失败：") {
+		t.Fatal("cancelled install should not show an error")
+	}
+	h.want("未安装", "安装")
+}
+
+func TestFanHelperBusy(t *testing.T) {
+	skipUnlessChinese(t)
+	h := newHarness(t, Login{})
+	h.fanRun = func(fn func()) { h.fanPending = fn }
+	h.click("安装")
+	h.want("正在安装…")
+	if h.fanPending == nil {
+		t.Fatal("install should be pending")
+	}
+	h.fanPending()
+	h.fanPending = nil
+	h.tt.Frame()
+	h.want("已安装", "移除")
 }
 
 func TestClose(t *testing.T) {

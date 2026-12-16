@@ -97,6 +97,8 @@ type Thermal struct {
 	DiskTemp                      float64 // 内置 SSD 温度；0 = 拿不到
 	FanRPM                        int
 	FanCount                      int     // 风扇数量；0 = 未知或没有风扇
+	FanMin, FanMax, FanTarget     float64 // 风扇最低/最高/目标转速（RPM）；0 = 读不到
+	FanManual                     bool    // SMC 当前处于手动模式
 	SystemPower, BatteryPower     float64 // SystemPower 整机功耗；Apple Silicon 上由 hw 读 SMC PSTR 覆盖
 	AdapterPower                  float64
 }

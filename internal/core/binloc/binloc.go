@@ -17,6 +17,9 @@ const (
 	AnalyzeEnv  = "VOLE_ANALYZE_BIN"
 	StatusName  = "status"
 	StatusEnv   = "VOLE_STATUS_BIN"
+
+	FanHelperName = "vole-fan-helper"
+	FanHelperEnv  = "VOLE_FAN_HELPER_BIN"
 )
 
 // NotFoundError 列出已经找过的位置，方便用户/开发者排查。

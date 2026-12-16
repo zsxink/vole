@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"vole/internal/core/fan"
 	"vole/internal/core/procs"
 	"vole/internal/core/runaway"
 	"vole/internal/core/settings"
@@ -54,6 +55,13 @@ type Module struct {
 
 	sortBy sortCol
 	desc   bool
+
+	// 风扇控制（状态只在主线程读写）
+	fan        fanController
+	fanMode    fan.Mode
+	fanPending fan.Mode
+	fanBusy    bool
+	fanSetAt   time.Time
 
 	// 失控进程提醒（外壳在后台巡检）：可为 nil
 	run    *runaway.Board
@@ -112,6 +120,7 @@ func (m *Module) start() {
 // onFrame 在主线程收下一帧。
 func (m *Module) onFrame(s core.Snapshot) {
 	m.snap = &s
+	m.syncFanMode(s)
 	if s.Model != "" {
 		m.full = true
 	}

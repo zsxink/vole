@@ -4,6 +4,7 @@ package hw
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"sync"
 	"unsafe"
@@ -18,6 +19,7 @@ const (
 	smcSelector     = 2
 	smcGetKeyInfo   = 9
 	smcReadKey      = 5
+	smcWriteKey     = 6
 )
 
 type smcVersion struct {
@@ -191,19 +193,25 @@ func smcReadyLocked() bool {
 	return smcOK
 }
 
-func smcReadLocked(key uint32) (dataType uint32, data []byte, ok bool) {
+func smcKeyInfoLocked(key uint32) (smcKeyInfoData, bool) {
 	input := &smcParamStruct{key: key, data8: smcGetKeyInfo}
 	output := &smcParamStruct{}
 	outSize := unsafe.Sizeof(*output)
 	if fns.callStruct(smcConn, smcSelector, unsafe.Pointer(input), unsafe.Sizeof(*input), unsafe.Pointer(output), &outSize) != 0 || output.result != 0 {
+		return smcKeyInfoData{}, false
+	}
+	return output.keyInfo, true
+}
+
+func smcReadLocked(key uint32) (dataType uint32, data []byte, ok bool) {
+	info, ok := smcKeyInfoLocked(key)
+	if !ok {
 		return 0, nil, false
 	}
-	info := output.keyInfo
-
-	input = &smcParamStruct{key: key, data8: smcReadKey}
+	input := &smcParamStruct{key: key, data8: smcReadKey}
 	input.keyInfo.dataSize = info.dataSize
-	output = &smcParamStruct{}
-	outSize = unsafe.Sizeof(*output)
+	output := &smcParamStruct{}
+	outSize := unsafe.Sizeof(*output)
 	if fns.callStruct(smcConn, smcSelector, unsafe.Pointer(input), unsafe.Sizeof(*input), unsafe.Pointer(output), &outSize) != 0 || output.result != 0 {
 		return 0, nil, false
 	}
@@ -212,6 +220,24 @@ func smcReadLocked(key uint32) (dataType uint32, data []byte, ok bool) {
 		return 0, nil, false
 	}
 	return info.dataType, output.bytes[:n], true
+}
+
+// smcWriteLocked 写一个 SMC 键；返回 SMC 的 result 字节和调用是否成功。
+func smcWriteLocked(key uint32, data []byte) (uint8, bool) {
+	info, ok := smcKeyInfoLocked(key)
+	if !ok || len(data) == 0 || int(info.dataSize) != len(data) || len(data) > 32 {
+		return 0, false
+	}
+	input := &smcParamStruct{key: key, data8: smcWriteKey}
+	input.keyInfo = info
+	input.keyInfo.dataSize = uint32(len(data))
+	copy(input.bytes[:], data)
+	output := &smcParamStruct{}
+	outSize := unsafe.Sizeof(*output)
+	if fns.callStruct(smcConn, smcSelector, unsafe.Pointer(input), unsafe.Sizeof(*input), unsafe.Pointer(output), &outSize) != 0 {
+		return 0, false
+	}
+	return output.result, output.result == 0
 }
 
 func isGPUTempKey(name string) bool {
@@ -291,37 +317,143 @@ func decodePower(dataType uint32, data []byte) (float64, bool) {
 	return v, true
 }
 
-func readFan() (rpm, count int, ok bool) {
+type fanReading struct {
+	rpm              int
+	count            int
+	min, max, target float64
+	manual           bool
+}
+
+var fanModeKeys = map[int]uint32{}
+
+// fanModeKeyLocked 找风扇模式键：M5 用小写 F0md，M1–M4 用 F0Md；缓存实际存在的大小写。
+func fanModeKeyLocked(index int) (uint32, bool) {
+	if k, ok := fanModeKeys[index]; ok {
+		return k, true
+	}
+	for _, name := range []string{fmt.Sprintf("F%dmd", index), fmt.Sprintf("F%dMd", index)} {
+		k := keyUint32(name)
+		if _, _, ok := smcReadLocked(k); ok {
+			fanModeKeys[index] = k
+			return k, true
+		}
+	}
+	return 0, false
+}
+
+func fanModeKey(index int) (uint32, bool) {
+	if !loadLibs() {
+		return 0, false
+	}
+	smcMu.Lock()
+	defer smcMu.Unlock()
+	if !smcReadyLocked() {
+		return 0, false
+	}
+	return fanModeKeyLocked(index)
+}
+
+func decodeFanMode(dataType uint32, data []byte) (bool, bool) {
+	if len(data) < 1 {
+		return false, false
+	}
+	return data[0] == 1, true
+}
+
+func readFanValue(key string) (float64, bool) {
+	dt, data, ok := smcRead(keyUint32(key))
+	if !ok {
+		return 0, false
+	}
+	return decodeFanValue(dt, data)
+}
+
+func readFan() (fanReading, bool) {
 	_, data, ok := smcRead(keyUint32("FNum"))
 	if !ok || len(data) < 1 {
-		return 0, 0, false
+		return fanReading{}, false
 	}
-	count = int(data[0])
+	count := int(data[0])
 	if count <= 0 {
-		return 0, 0, false
+		return fanReading{}, false
 	}
 	dataType, data, ok := smcRead(keyUint32("F0Ac"))
 	if !ok {
-		return 0, 0, false
+		return fanReading{}, false
 	}
-	rpm, ok = decodeFanRPM(dataType, data)
+	rpm, ok := decodeFanRPM(dataType, data)
 	if !ok || !validFan(rpm, count) {
-		return 0, 0, false
+		return fanReading{}, false
 	}
-	return rpm, count, true
+	r := fanReading{rpm: rpm, count: count}
+	if v, ok := readFanValue("F0Mn"); ok {
+		r.min = v
+	}
+	if v, ok := readFanValue("F0Mx"); ok {
+		r.max = v
+	}
+	if v, ok := readFanValue("F0Tg"); ok {
+		r.target = v
+	}
+	if k, ok := fanModeKey(0); ok {
+		if dt, data, ok := smcRead(k); ok {
+			if manual, ok := decodeFanMode(dt, data); ok {
+				r.manual = manual
+			}
+		}
+	}
+	return r, true
 }
 
-func decodeFanRPM(dataType uint32, data []byte) (int, bool) {
+func decodeFanValue(dataType uint32, data []byte) (float64, bool) {
+	var v float64
 	switch dataType {
 	case 0x666c7420: // 'flt '
 		if len(data) < 4 {
 			return 0, false
 		}
-		v := math.Float32frombits(binary.LittleEndian.Uint32(data[:4]))
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+		v = float64(math.Float32frombits(binary.LittleEndian.Uint32(data[:4])))
+	case 0x66706532: // 'fpe2'
+		if len(data) < 2 {
 			return 0, false
 		}
-		rpm := int(math.Round(float64(v)))
+		v = float64(int(data[0])<<8|int(data[1])) / 4
+	default:
+		return 0, false
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 10000 {
+		return 0, false
+	}
+	return v, true
+}
+
+func encodeFanValue(dataType uint32, v float64) ([]byte, bool) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return nil, false
+	}
+	switch dataType {
+	case 0x666c7420: // 'flt '
+		out := make([]byte, 4)
+		binary.LittleEndian.PutUint32(out, math.Float32bits(float32(v)))
+		return out, true
+	case 0x66706532: // 'fpe2'
+		if v > 16383.75 {
+			return nil, false
+		}
+		n := uint16(math.Round(v * 4))
+		return []byte{byte(n >> 8), byte(n)}, true
+	}
+	return nil, false
+}
+
+func decodeFanRPM(dataType uint32, data []byte) (int, bool) {
+	switch dataType {
+	case 0x666c7420: // 'flt '
+		v, ok := decodeFanValue(dataType, data)
+		if !ok {
+			return 0, false
+		}
+		rpm := int(math.Round(v))
 		if rpm < 0 || rpm > 10000 {
 			return 0, false
 		}
@@ -358,8 +490,10 @@ func readHardware() Reading {
 	if v, ok := readPower(); ok {
 		r.Power = v
 	}
-	if rpm, count, ok := readFan(); ok {
-		r.FanRPM, r.FanCount = rpm, count
+	if f, ok := readFan(); ok {
+		r.FanRPM, r.FanCount = f.rpm, f.count
+		r.FanMin, r.FanMax, r.FanTarget = f.min, f.max, f.target
+		r.FanManual = f.manual
 	}
 	return r
 }

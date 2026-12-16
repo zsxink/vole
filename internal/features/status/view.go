@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	corefan "vole/internal/core/fan"
 	core "vole/internal/core/status"
 	ui2 "vole/internal/features/statusui"
 	"vole/internal/i18n"
@@ -233,25 +234,77 @@ func (m *Module) netCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 	})
 }
 
-// fanCard 只读：转速拿不到（非 root、或 Apple 芯片读不到）显示「—」，不显示成 0。
+// fanCard 显示当前转速、百分比标签和三档模式按钮；读不到风扇或最高转速时退回只读。
 func (m *Module) fanCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
-	ui2.Card(c, t, ui2.Large, "fan", ui2.FanIcon, i18n.T("风扇"), "", 1, func() {
-		if s.Thermal.FanCount > 0 {
-			ui2.Value(c, t, ui2.Large, fmt.Sprint(s.Thermal.FanRPM), "RPM", "")
-			if s.Thermal.FanRPM == 0 {
-				ui2.Note(c, t, i18n.T("风扇停转"))
+	th := s.Thermal
+	controllable := th.FanCount > 0 && th.FanMax > 0 && m.fan != nil
+	tag := ""
+	if th.FanCount > 0 {
+		tag = ui2.FanSpeedTag(th.FanRPM, th.FanMax)
+	}
+	ui2.Card(c, t, ui2.Large, "fan", ui2.FanIcon, i18n.T("风扇"), tag, 1, func() {
+		if th.FanCount <= 0 {
+			ui2.Value(c, t, ui2.Large, ui2.Dash, "RPM", "")
+			if m.full {
+				ui2.Note(c, t, i18n.T("没有读到风扇转速"))
 			} else {
-				ui2.Note(c, t, "")
+				ui2.Note(c, t, ui2.Waiting)
 			}
-			ui2.Footer(c, t, i18n.T("由 macOS 调节"))
+			ui2.Footer(c, t, i18n.T("由系统自动调节"))
 			return
 		}
-		ui2.Value(c, t, ui2.Large, ui2.Dash, "RPM", "")
-		if m.full {
-			ui2.Note(c, t, i18n.T("没有读到风扇转速"))
-		} else {
-			ui2.Note(c, t, ui2.Waiting)
+		ui2.Value(c, t, ui2.Large, fmt.Sprint(th.FanRPM), "RPM", "")
+		if !controllable {
+			ui2.Note(c, t, "")
+			ui2.Footer(c, t, i18n.T("由系统自动调节"))
+			return
 		}
-		ui2.Footer(c, t, i18n.T("由 macOS 调节"))
+		mode := m.fanMode
+		if m.fanBusy {
+			mode = m.fanPending
+		}
+		m.fanButtons(c, t, mode)
+		ui.Spacer(c)
+		ui2.Footer(c, t, fanStrategy(mode, th))
 	})
+}
+
+func (m *Module) fanButtons(c *ui.Context, t kit.Theme, selected corefan.Mode) {
+	modes := []struct {
+		mode  corefan.Mode
+		label string
+	}{
+		{corefan.ModeAuto, i18n.T("自动")},
+		{corefan.ModeCool, i18n.T("降温")},
+		{corefan.ModeMax, i18n.T("强冷")},
+	}
+	ui.Row(c.Key("fan-modes")).FillWidth().Gap(6).Shrink(0).Children(func() {
+		for _, it := range modes {
+			b := ui.ButtonBase(c.Key("fan-" + string(it.mode))).Label(it.label).Grow(1).Basis(0).Height(26).Radius(13).Center().Disabled(m.fanBusy)
+			switch {
+			case it.mode == selected:
+				b.Background(ui.RGBA(255, 255, 255, 0.16)).TextColor(t.Text)
+			case b.Hovered():
+				b.Background(ui.RGBA(255, 255, 255, 0.10)).TextColor(t.Text)
+			default:
+				b.Background(ui.RGBA(255, 255, 255, 0.06)).TextColor(t.Muted)
+			}
+			b.Children(func() {
+				ui.Text(c, it.label).FontSize(kit.TextSecondary).FontWeight(kit.WeightSemibold).SingleLine()
+			})
+			mode := it.mode
+			b.OnClick(func() { m.setFanMode(mode) })
+		}
+	})
+}
+
+func fanStrategy(mode corefan.Mode, th core.Thermal) string {
+	switch mode {
+	case corefan.ModeCool:
+		return i18n.Tf("%d%% 起步，升温时加速", ui2.FanFloor(th.FanMin, th.FanMax))
+	case corefan.ModeMax:
+		return i18n.T("保持全速")
+	default:
+		return i18n.T("由系统自动调节")
+	}
 }

@@ -219,12 +219,13 @@ func TestFramesFillCardsProgressively(t *testing.T) {
 
 func TestFanCardShowsZeroRPMWhenFanPresent(t *testing.T) {
 	h := newHarness(t)
+	h.m.WithFan(&fakeFan{})
 	h.m.OnActivate()
 	s := fullFrame()
-	s.Thermal = core.Thermal{FanRPM: 0, FanCount: 1}
+	s.Thermal = core.Thermal{FanRPM: 0, FanCount: 1, FanMin: 2317, FanMax: 6550}
 	h.push(step{snap: s}, 1)
-	h.want("风扇停转")
-	h.wantNot("没有读到风扇转速")
+	h.want("转速 0%", "自动", "降温", "强冷", "由系统自动调节")
+	h.wantNot("没有读到风扇转速", "风扇停转")
 	found := false
 	for _, text := range h.tt.Texts() {
 		if text == "0" {

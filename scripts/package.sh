@@ -54,6 +54,17 @@ for cmd in analyze status; do
     codesign --force --sign "$SIGN_ID" --identifier "dev.vole.$cmd" "$STAGE/$cmd"
 done
 
+# 2b. 编译风扇助手（Vole 自己的 Go 命令），同样按架构构建并签名
+for a in "${GOARCHES[@]}"; do
+    GOOS=darwin GOARCH="$a" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$STAGE/vole-fan-helper-$a" ./cmd/vole-fan-helper
+done
+if [[ ${#GOARCHES[@]} -gt 1 ]]; then
+    lipo -create "${GOARCHES[@]/#/$STAGE/vole-fan-helper-}" -output "$STAGE/vole-fan-helper"
+else
+    cp "$STAGE/vole-fan-helper-${GOARCHES[0]}" "$STAGE/vole-fan-helper"
+fi
+codesign --force --sign "$SIGN_ID" --identifier "dev.vole.vole-fan-helper" "$STAGE/vole-fan-helper"
+
 # 4. mygo build：按 mygo.json 的 resources 拷进 Contents/Resources，用同一身份签 app，出 dmg
 if [[ "$HAVE_SIGN_ID" == 1 ]]; then
     go tool mygo build -platform "$PLATFORM" -sign "$SIGN_ID"
@@ -64,14 +75,16 @@ fi
 # 5. 校验
 APP="$OUTDIR/Vole.app"
 RES="$APP/Contents/Resources"
-for f in analyze status THIRD_PARTY_NOTICES.md licenses/mole-GPL-3.0.txt; do
+for f in analyze status vole-fan-helper THIRD_PARTY_NOTICES.md licenses/mole-GPL-3.0.txt; do
     [[ -e "$RES/$f" ]] || { echo "bundle 里缺 $f" >&2; exit 1; }
 done
 codesign --verify --deep --strict --verbose=2 "$APP"
 codesign --verify --strict "$RES/analyze"
 codesign --verify --strict "$RES/status"
+codesign --verify --strict "$RES/vole-fan-helper"
 "$RES/analyze" --help > /dev/null
 "$RES/status" --help > /dev/null
+"$RES/vole-fan-helper" --version > /dev/null
 
 echo
 echo "完成：$APP"

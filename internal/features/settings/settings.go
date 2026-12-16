@@ -6,13 +6,18 @@
 package settings
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	corefan "vole/internal/core/fan"
 	store "vole/internal/core/settings"
 	"vole/internal/core/sysenv"
 	"vole/internal/i18n"
@@ -26,6 +31,14 @@ type Login struct {
 	Disabled string // 非空：开关置灰，写原因（如开发版不是 .app，系统不让注册）
 }
 
+// FanHelper 是「风扇助手」行的后端：查询状态、安装/移除；Run 默认在后台 goroutine 执行（测试里可同步）。
+type FanHelper struct {
+	Status  func() corefan.HelperStatus
+	Install func(ctx context.Context) error
+	Remove  func(ctx context.Context) error
+	Run     func(func())
+}
+
 // Options 是面板的依赖。
 type Options struct {
 	Path     string               // 设置文件（core/settings.DefaultPath()）
@@ -37,6 +50,8 @@ type Options struct {
 	Resolve func(choice string) i18n.Lang
 	// Alerts 打开 / 关闭失控进程提醒（外壳开始 / 停止巡检）；nil 时不显示这一项。
 	Alerts func(on bool)
+	// FanHelper 是风扇助手管理；nil 时不显示这一项。
+	FanHelper *FanHelper
 }
 
 // Panel 是设置面板。
@@ -51,6 +66,11 @@ type Panel struct {
 	saveErr  string
 	alertsOn bool            // 失控进程提醒开着
 	ignored  []store.Command // 已忽略的命令
+
+	fanMu     sync.Mutex
+	fanStatus corefan.HelperStatus
+	fanBusy   string // "install" / "remove" / ""
+	fanErr    string
 }
 
 // New 创建设置面板。
@@ -75,6 +95,12 @@ func (p *Panel) Open() {
 	if p.o.Login.Enabled != nil && p.o.Login.Disabled == "" {
 		p.loginOn = p.o.Login.Enabled()
 	}
+	if p.o.FanHelper != nil && p.o.FanHelper.Status != nil {
+		p.fanMu.Lock()
+		p.fanStatus = p.o.FanHelper.Status()
+		p.fanErr = ""
+		p.fanMu.Unlock()
+	}
 }
 
 // 语言选项：语言名用各自的写法，不翻译（找自己能看懂的那一个）；只有「跟随系统」随界面语言。
@@ -84,6 +110,7 @@ var (
 	closeIcon  = kit.LineIcon(`<path d="M6 6l12 12M18 6 6 18"/>`)
 	green      = ui.Hex("#3fae8a")
 	red        = ui.Hex("#f08a7a")
+	warn       = ui.Hex("#e8a44a")
 	panelBG    = ui.LinearGradient{From: ui.Hex("#3b3833"), To: ui.Hex("#2a2927"), Angle: 180, Oklab: true}
 	lineColor  = ui.RGBA(255, 255, 255, 0.08)
 	panelWidth = float32(600)
@@ -104,6 +131,9 @@ func (p *Panel) View(c *ui.Context, open *bool) {
 			})
 			p.fdaRow(c, t)
 			p.langRow(c, t)
+			if p.o.FanHelper != nil {
+				p.fanHelperRow(c, t)
+			}
 			p.loginRow(c, t)
 			if p.o.Alerts != nil {
 				p.alertsRow(c, t)
@@ -140,11 +170,15 @@ func badge(c *ui.Context, text string, color ui.Color) {
 
 // button 是浅色描边的小按钮（「去设置」「立即重启」）。
 func button(c *ui.Context, t kit.Theme, key, text string, onClick func()) {
-	b := ui.ButtonBase(c.Key(key)).Label(text).Height(kit.ControlL+4).Padding(0, 14).Radius(kit.RadiusM).Background(green.Alpha(0.16))
+	buttonColor(c, t, key, text, green, onClick)
+}
+
+func buttonColor(c *ui.Context, t kit.Theme, key, text string, col ui.Color, onClick func()) {
+	b := ui.ButtonBase(c.Key(key)).Label(text).Height(kit.ControlL+4).Padding(0, 14).Radius(kit.RadiusM).Background(col.Alpha(0.16))
 	if b.Hovered() {
-		b.Background(green.Alpha(0.26))
+		b.Background(col.Alpha(0.26))
 	}
-	b.Children(func() { ui.Text(c, text).FontWeight(kit.WeightSemibold).TextColor(green).SingleLine() })
+	b.Children(func() { ui.Text(c, text).FontWeight(kit.WeightSemibold).TextColor(col).SingleLine() })
 	b.OnClick(onClick)
 }
 
@@ -210,6 +244,86 @@ func (p *Panel) setLang(code string) {
 		return
 	}
 	p.lang, p.saveErr = code, ""
+}
+
+func (p *Panel) fanHelperRow(c *ui.Context, t kit.Theme) {
+	p.fanMu.Lock()
+	st, busy, errText := p.fanStatus, p.fanBusy, p.fanErr
+	p.fanMu.Unlock()
+	row(c, t, "fan-helper", i18n.T("风扇助手"),
+		i18n.T("调节风扇转速需要管理员授权安装后台助手，安装一次后切换模式不再询问。"), false, func() {
+			if errText != "" {
+				ui.Text(c, errText).FontSize(kit.TextSecondary).TextColor(red).MaxLines(2).FillWidth()
+			}
+		}, func() {
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				switch {
+				case busy == "install":
+					ui.Text(c, i18n.T("正在安装…")).FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
+				case busy == "remove":
+					ui.Text(c, i18n.T("正在移除…")).FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
+				case st.State == corefan.StateRunning:
+					badge(c, i18n.T("已安装"), green)
+					buttonColor(c, t, "fan-helper-remove", i18n.T("移除"), red, func() { p.runFanHelper(c, "remove") })
+				case st.State == corefan.StateOutdated:
+					badge(c, i18n.T("需要更新"), warn)
+					button(c, t, "fan-helper-install", i18n.T("重新安装"), func() { p.runFanHelper(c, "install") })
+					buttonColor(c, t, "fan-helper-remove", i18n.T("移除"), red, func() { p.runFanHelper(c, "remove") })
+				case st.State == corefan.StateStopped:
+					badge(c, i18n.T("未运行"), red)
+					button(c, t, "fan-helper-install", i18n.T("重新安装"), func() { p.runFanHelper(c, "install") })
+					buttonColor(c, t, "fan-helper-remove", i18n.T("移除"), red, func() { p.runFanHelper(c, "remove") })
+				default:
+					badge(c, i18n.T("未安装"), t.Muted)
+					button(c, t, "fan-helper-install", i18n.T("安装"), func() { p.runFanHelper(c, "install") })
+				}
+			})
+		})
+}
+
+func (p *Panel) runFanHelper(c *ui.Context, action string) {
+	fh := p.o.FanHelper
+	if fh == nil {
+		return
+	}
+	p.fanMu.Lock()
+	if p.fanBusy != "" {
+		p.fanMu.Unlock()
+		return
+	}
+	p.fanBusy = action
+	p.fanErr = ""
+	p.fanMu.Unlock()
+	svc := c.Services()
+	svc.Invalidate()
+	run := fh.Run
+	if run == nil {
+		run = func(fn func()) { go fn() }
+	}
+	run(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		var err error
+		if action == "remove" {
+			err = fh.Remove(ctx)
+		} else {
+			err = fh.Install(ctx)
+		}
+		var st corefan.HelperStatus
+		if fh.Status != nil {
+			st = fh.Status()
+		}
+		p.fanMu.Lock()
+		p.fanBusy = ""
+		p.fanStatus = st
+		if err != nil && !errors.Is(err, corefan.ErrCanceled) {
+			p.fanErr = i18n.T("操作失败：") + err.Error()
+		} else {
+			p.fanErr = ""
+		}
+		p.fanMu.Unlock()
+		svc.Invalidate()
+	})
 }
 
 func (p *Panel) loginRow(c *ui.Context, t kit.Theme) {

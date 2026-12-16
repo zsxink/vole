@@ -5,5 +5,6 @@ cd "$(dirname "$0")/.."
 for cmd in analyze status; do
     [[ -x "build/dev-bin/$cmd" ]] || scripts/build-mole.sh "$cmd"
 done
+go build -o build/dev-bin/vole-fan-helper ./cmd/vole-fan-helper
 go build -o bin/vole .
-VOLE_ANALYZE_BIN="$PWD/build/dev-bin/analyze" VOLE_STATUS_BIN="$PWD/build/dev-bin/status" exec ./bin/vole
+VOLE_ANALYZE_BIN="$PWD/build/dev-bin/analyze" VOLE_STATUS_BIN="$PWD/build/dev-bin/status" VOLE_FAN_HELPER_BIN="$PWD/build/dev-bin/vole-fan-helper" exec ./bin/vole

@@ -14,6 +14,7 @@ import (
 	core "vole/internal/core/analyze"
 	"vole/internal/core/analyze/mole"
 	"vole/internal/core/binloc"
+	"vole/internal/core/fan"
 	"vole/internal/core/fsops"
 	"vole/internal/core/procs"
 	"vole/internal/core/runaway"
@@ -74,12 +75,13 @@ func Run() error {
 	}
 
 	// 新增功能 = 在这里加一行
+	fanMgr := fan.NewManager(fan.DefaultManagerOptions())
 	modules := []module.Module{
 		clean.New(clean.NewBackend()),
 		apps.New(apps.NewBackend()),
 		// 「优化」发版前不做，先隐藏（作者 2026-11-10 决定）
 		analyze.New(src, env),
-		status.New(stat, procs.PS{}).WithRunaway(board, ignore),
+		status.New(stat, procs.PS{}).WithRunaway(board, ignore).WithFan(fanMgr),
 	}
 	// 开发 / 实测用：VOLE_START_TAB=status 启动时直接停在状态 tab
 	start := "clean"
@@ -100,8 +102,19 @@ func Run() error {
 			OpenFDA:  func() { _ = mygo.Shell.OpenExternal(fdaSettingsURL) },
 			Login:    settings.Login{Enabled: l.Enabled, Set: l.Set, Disabled: l.Disabled},
 			Relaunch: mygo.App.Relaunch,
+			FanHelper: &settings.FanHelper{
+				Status: func() fan.HelperStatus {
+					ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+					defer cancel()
+					return fanMgr.Status(ctx)
+				},
+				Install: fanMgr.Install,
+				Remove:  fanMgr.Remove,
+			},
 		})
 	}
+	// 退出前关掉风扇连接：helper 收到 EOF 会恢复自动。
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { fanMgr.Close() })
 	return shell.Run(shell.Options{Name: "Vole", Version: Version, Modules: modules, DefaultID: start, MenuBar: bar, Settings: prefs, Alerts: alerts})
 }
 

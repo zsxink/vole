@@ -102,6 +102,15 @@ func TestApplyKeepsFanWhenUnavailable(t *testing.T) {
 	}
 }
 
+func TestApplyOverlaysFanControlFields(t *testing.T) {
+	s := &status.Snapshot{}
+	apply(Reading{FanRPM: 2400, FanCount: 1, FanMin: 2317, FanMax: 6550, FanTarget: 3000, FanManual: true}, s)
+	th := s.Thermal
+	if th.FanRPM != 2400 || th.FanCount != 1 || th.FanMin != 2317 || th.FanMax != 6550 || th.FanTarget != 3000 || !th.FanManual {
+		t.Fatalf("风扇控制字段不对：%+v", th)
+	}
+}
+
 func TestApplyRejectsInvalidFan(t *testing.T) {
 	s := &status.Snapshot{Thermal: status.Thermal{FanCount: 1, FanRPM: 1200}}
 	apply(Reading{FanRPM: -1, FanCount: 1}, s)

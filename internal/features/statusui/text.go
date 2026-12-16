@@ -2,9 +2,11 @@ package statusui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
+	corefan "vole/internal/core/fan"
 	core "vole/internal/core/status"
 	"vole/internal/i18n"
 	"vole/internal/kit"
@@ -139,6 +141,32 @@ func UptimeText(d time.Duration) string {
 		return fmt.Sprintf("%dd %dh", days, hours)
 	}
 	return fmt.Sprintf("%dh %dm", hours, int(d.Minutes())%60)
+}
+
+// FanPercent 是当前转速占最高转速的百分比，四舍五入并限制在 0–100。
+func FanPercent(rpm int, maxRPM float64) int {
+	if maxRPM <= 0 {
+		return 0
+	}
+	pct := int(math.Round(float64(rpm) / maxRPM * 100))
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return pct
+}
+
+// FanFloor 是降温模式的起步百分比。
+func FanFloor(minRPM, maxRPM float64) int { return corefan.FloorPercent(minRPM, maxRPM) }
+
+// FanSpeedTag 是卡片右上角的「转速 N%」；读不到最高转速时为空。
+func FanSpeedTag(rpm int, maxRPM float64) string {
+	if maxRPM <= 0 {
+		return ""
+	}
+	return i18n.Tf("转速 %d%%", FanPercent(rpm, maxRPM))
 }
 
 // RateText 按 1000 进制格式化速率（字节/秒）。
