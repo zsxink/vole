@@ -35,7 +35,7 @@
 - 不解析、不展示会话内容（只读元数据：标题、时间、大小估算；Claude 的项目路径沿用从文件头读 `cwd` 的既有做法）。
 - 不引入 Go SQLite 驱动；统一用系统自带的 `/usr/bin/sqlite3`（通过 `Env.LookPath("sqlite3")` 查）。
 - 不清理数据库里的共享 blob 表（`blob`、`codemode_repl_blob`、`instruction_blob`）：可能被其他会话共享，判断不了的不删；只删会话自己的行。
-- 不改 Worktree、旧版本、缓存和临时文件分区的规则与默认勾选；Worktree 分组仍默认展开。
+- 不改 Worktree、旧版本、缓存和临时文件分区的规则与默认勾选；Worktree 分组仍默认展开（旧版本分组后续按用户反馈改为默认收起，见文末「后续追加」）。
 - 不碰本机之外的数据、不处理加密/共享全局状态数据库（Cursor `state.vscdb`、Windsurf、VS Code `agentSessionData` 等）。
 
 ## 约束
@@ -136,7 +136,10 @@
   - **Gemini CLI**（规则 `ai.history.gemini`，Group `Gemini CLI`）：扫描 `~/.gemini/tmp/*/chats/session-*.jsonl` 和 `session-*.json`（普通文件、非 symlink、过 `validatePath`）。从文件开头 4 KiB 里读 `"sessionId"`（`[A-Za-z0-9_-]{1,128}`，排除 `chats`/`logs`/`tool-outputs`），把同项目目录下存在的 `logs/session-<id>.jsonl`、`tool-outputs/session-<id>/`、`chats/<id>/` 作为 `Extra` 一起移走。标题用文件 mtime 格式化（`1月2日 15:04`），`ModTime` 用文件 mtime。
   - **Qwen Code**（规则 `ai.history.qwen`，Group `Qwen Code`）：扫描 `~/.qwen/projects/*/chats/` 和 `~/.qwen/tmp/*/chats/` 下匹配 `^[0-9a-fA-F-]{32,36}\.jsonl$` 的普通文件。标题优先读同目录 `<sessionId>.title.json` 的 `displayName`（`version == 1`、非空、≤256 字符），否则用 mtime 格式化。`Extra` 带上存在的同 stem sidecar：`.title.json`、`.recency.json`、`.prompt-time.json`、`.artifacts.json`、`.attribution.json`、`.branch.json`、`.goal.json`。
   - **GitHub Copilot CLI**（规则 `ai.history.copilot`，Group `GitHub Copilot`）：扫描 `~/.copilot/session-state/*/` 下含普通文件 `events.jsonl` 的真实目录（非 symlink、过 `validatePath`）；整个会话目录 `Target: Whole` 移到废纸篓。`ModTime` 和标题时间用 `events.jsonl` 的 mtime（目录 mtime 不会随追加更新），标题 `1月2日 15:04`。
-- **不支持的**：Cursor / Windsurf（共享 `state.vscdb`、专有格式，删除风险高）、Zed `threads.db`（本机 schema 可见，但 `updated_at` 格式没有样本数据可验证）、Crush（macOS 路径未确认）、Cline / Roo / Kilo（移动 task 目录会留下 `taskHistory.json` / `state.vscdb` 里的残留索引）、Continue（删除会话文件需要改共享 `sessions.json`）、Aider（没有按会话的文件）、Amp / Goose / Kimi / Factory / OpenClaw / Pi / Omp / Hermes / Devin（路径或格式未从一手来源确认）。以后确认了格式再按同样方式加规则。
+  - **Pi**（规则 `ai.history.pi`，Group `Pi`）：扫描 `~/.pi/agent/sessions/<project>/` 下匹配 `^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[A-Za-z0-9._-]+\.jsonl$` 的普通文件（非 symlink、过 `validatePath`；本机有一个非 UUID 后缀的 `review-361-*.jsonl` 也匹配）。标题用 mtime 格式化加文件开头读到的 `cwd`（`<时间> · <cwd>`，读不到 cwd 时只用时间）；`ModTime` 用文件 mtime；没有配套目录或锁文件。
+  - **OMP**（规则 `ai.history.omp`，Group `OMP`）：扫描 `~/.omp/agent/sessions/<project>/` 下同样文件名模式的普通文件。锁文件 `<project>/.<文件名>.lock.os` 的 flock 被持有时跳过。标题优先取第一行 `{"type":"title","title":"..."}` 的非空标题（≤256 字符），否则回退到 `<时间> · <cwd>` 或时间。同 stem（去掉 `.jsonl`）的真实配套目录作为 `Extra` 一起移走（非 symlink、过 `validatePath`）。`ModTime` 固定用主会话文件 mtime（`measure` 在候选自带 `ModTime` 时不再让 `Extra` 的 mtime 覆盖它，保证历史天数按会话文件算）。
+  - **DeepSeek Harness**（规则 `ai.history.dsh`，Group `DeepSeek Harness`）：扫描 `~/.dsh/sessions/<project>/<session-dir>/` 下含普通文件 `session.v4.jsonl.zstd` 或 `session.jsonl.zstd` 的真实目录（两者都有时取 mtime 较新的；不引入 zstd 依赖、不解压）。`<session-dir>/session.lock` 的 flock 被持有时跳过。整个会话目录 `Target: Whole` 移到废纸篓；`ModTime` 和标题时间用最新转录文件的 mtime，标题 `1月2日 15:04`。
+- **不支持的**：Cursor / Windsurf（共享 `state.vscdb`、专有格式，删除风险高）、Zed `threads.db`（本机 schema 可见，但 `updated_at` 格式没有样本数据可验证）、Crush（macOS 路径未确认）、Cline / Roo / Kilo（移动 task 目录会留下 `taskHistory.json` / `state.vscdb` 里的残留索引）、Continue（删除会话文件需要改共享 `sessions.json`）、Aider（没有按会话的文件）、Amp / Goose / Kimi / Factory / OpenClaw / Hermes / Devin（路径或格式未从一手来源确认）。以后确认了格式再按同样方式加规则。
 - 文件型规则统一：`Disposal: ToTrash`，`Confirm: true`，`Note: "移到废纸篓后可以从废纸篓找回"`；symlink 和非普通文件 / 目录跳过；`Extra` 也逐个 `Lstat` + `validatePath`（`measure` 里已做）。
 
 ## 界面设计（`internal/features/clean/ai.go`）
@@ -181,3 +184,17 @@
 - 对话历史一级按 agent 分组、组内平铺（用户选定）；默认全部收起。
 - 选中大小：分组行 `已选 x/y · <size>`，分区标题 `<sel> / <total>`（用户确认）。
 - 不清理数据库共享 blob 表。
+
+## 后续追加（2026-12-16）：旧版本默认收起与 Pi / OMP / DeepSeek Harness
+
+用户反馈两件事：旧版本分组不应自动展开；本机有 Pi、DeepSeek Harness、OMP 等 agent，为什么没扫描。
+
+- **旧版本分组默认收起**：`aiSections()` 里 `old` 分组从 `defOpen: true` 改为 `false`（与缓存、历史分组一致；只有 Worktree 分组仍默认展开）。组头仍然显示说明、`已选 2/2 · 2.40 GB` 和右侧总大小；会话/版本条目行点「展开 旧版本」后才显示。`ai_test.go` 的 `TestAIResultsView` 改为初始断言旧版本条目不可见，点「展开 旧版本」后再断言条目。
+- **新增 agent 规则**（均 `Disposal: ToTrash`、`Confirm: true`、标准 Note、`Target: Whole`，列在 copilot 之后、worktrees 之前）：
+  - `ai.history.pi`（标题 `Pi 对话历史`，Group `Pi`）——见上文 Pi 小节。
+  - `ai.history.omp`（标题 `OMP 对话历史`，Group `OMP`）——见上文 OMP 小节。
+  - `ai.history.dsh`（标题 `DeepSeek Harness 对话历史`，Group `DeepSeek Harness`）——见上文 DeepSeek Harness 小节。
+- **通用锁判断**：`codexLockHeld` 抽出为 `flockHeld(path)`（打开失败且非「不存在」算被占用，`LOCK_EX|LOCK_NB` 失败算被占用），Codex / OMP / DeepSeek Harness 共用。
+- **显式 `ModTime` 优先**：`measure` 的 Extra 循环只在候选没有显式 `ModTime` 时才用 Extra 的 mtime 抬高 `item.ModTime`；OpenCode / Copilot 没有 Extra，OMP 显式设主文件 mtime。
+- **i18n**：新增 `"Pi 对话历史"`、`"OMP 对话历史"`、`"DeepSeek Harness 对话历史"`（en/ko 同步）。
+- **测试**：`ai_local_agents_test.go` 覆盖三个 agent 的扫描字段（Group/Title/ModTime/Size/Extra/Disposal/Default/Note/Target）、symlink 与干扰文件跳过、OMP 首行标题与回退、flock 被持有时跳过及释放后重新列出、`Run` 后主路径/配套目录/整个会话目录进废纸篓且干扰项保留。本机其他 agent（Antigravity 数据库为空、kimi/factory/gopic 无会话）没有数据，未加规则。

@@ -133,11 +133,6 @@ func TestAIResultsView(t *testing.T) {
 		"已选 2/2 · 2.40 GB",
 		"2.40 GB",
 		"Claude Code 的旧版本，当前使用的是 2.1.347",
-		"Claude Code 旧版本 2.1.337",
-		"~/.local/share/claude/versions/2.1.337",
-		"1.40 GB",
-		"Claude Code 旧版本 2.1.345",
-		"1.00 GB",
 		"缓存和临时文件",
 		"已选 3/5 · 13.5 MB",
 		"13.5 MB",
@@ -164,14 +159,25 @@ func TestAIResultsView(t *testing.T) {
 		"清理 · 2.41 GB",
 	)
 	for _, s := range []string{
+		"Claude Code 旧版本 2.1.337",
+		"~/.local/share/claude/versions/2.1.337",
 		"11月6日 10:00 · /Users/test/Project/a",
 		"重构清理规则",
 		"排查构建脚本",
 	} {
 		if h.tt.HasText(s) {
-			t.Fatalf("历史分组应默认收起，不应显示 %q", s)
+			t.Fatalf("默认收起的分组不应显示 %q", s)
 		}
 	}
+
+	h.click("展开 旧版本")
+	h.want(
+		"Claude Code 旧版本 2.1.337",
+		"~/.local/share/claude/versions/2.1.337",
+		"1.40 GB",
+		"Claude Code 旧版本 2.1.345",
+		"1.00 GB",
+	)
 
 	h.click("展开 Claude Code")
 	h.want(

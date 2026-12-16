@@ -82,6 +82,18 @@ func aiToolRules() []Rule {
 			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
 		},
 		Rule{
+			ID: "ai.history.pi", Title: i18n.T("Pi 对话历史"), Disposal: ToTrash, Custom: piHistory,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
+		},
+		Rule{
+			ID: "ai.history.omp", Title: i18n.T("OMP 对话历史"), Disposal: ToTrash, Custom: ompHistory,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
+		},
+		Rule{
+			ID: "ai.history.dsh", Title: i18n.T("DeepSeek Harness 对话历史"), Disposal: ToTrash, Custom: dshHistory,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
+		},
+		Rule{
 			ID: "ai.worktrees", Title: i18n.T("Worktree"), Custom: worktreeCandidates, PreDelete: noOpenFiles,
 			Note: i18n.T("只移除干净的工作树，分支会保留。"),
 		},
@@ -488,9 +500,8 @@ func codexThreadNames(env *Env) map[string]string {
 	return out
 }
 
-// codexLockHeld 判断 Codex 线程写锁是否被持有：拿不到锁或读不了锁文件（除不存在外）都算被占用。
-func codexLockHeld(env *Env, id string) bool {
-	path := env.expand("~/.codex/thread-writer-locks/" + id + ".lock")
+// flockHeld 判断文件锁是否被持有：拿不到锁或读不了锁文件（除不存在外）都算被占用。
+func flockHeld(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -504,6 +515,11 @@ func codexLockHeld(env *Env, id string) bool {
 	}
 	_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
 	return false
+}
+
+// codexLockHeld 判断 Codex 线程写锁是否被持有。
+func codexLockHeld(env *Env, id string) bool {
+	return flockHeld(env.expand("~/.codex/thread-writer-locks/" + id + ".lock"))
 }
 
 // codexHistory 列出 ~/.codex/sessions 和 ~/.codex/archived_sessions 下的 Codex 对话历史 rollout 文件；

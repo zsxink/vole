@@ -197,7 +197,7 @@ func measure(ctx context.Context, env *Env, r *Rule, c Candidate, blocked block,
 			continue
 		}
 		item.Extra = append(item.Extra, ExtraPath{Path: ex, Ident: exIdent})
-		if exInfo.ModTime().After(item.ModTime) {
+		if c.ModTime.IsZero() && exInfo.ModTime().After(item.ModTime) {
 			item.ModTime = exInfo.ModTime()
 		}
 		n, _ := diskUsage(ctx, ex)

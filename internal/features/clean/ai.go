@@ -94,7 +94,7 @@ func (m *Module) aiSections() []aiSection {
 	if oldItems := buckets["ai.claude.versions"]; len(oldItems) > 0 {
 		bundleGroups = append(bundleGroups, aiGroup{
 			key: "old", title: i18n.T("旧版本"), note: oldItems[0].Note,
-			items: oldItems, defOpen: true,
+			items: oldItems, defOpen: false,
 		})
 	}
 

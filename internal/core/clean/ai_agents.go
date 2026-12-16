@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"vole/internal/i18n"
@@ -264,6 +265,217 @@ func copilotHistory(ctx context.Context, env *Env) ([]Candidate, error) {
 			ModTime: mt,
 			Note:    i18n.T("移到废纸篓后可以从废纸篓找回"),
 		})
+	}
+	return out, nil
+}
+
+// sessionFileRe 匹配 Pi / OMP 的会话文件名：<timestamp>_<id>.jsonl。
+var sessionFileRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[A-Za-z0-9._-]+\.jsonl$`)
+
+// agentProjectDirs 列出 root 下的真实项目子目录（跳过 symlink、普通文件）；root 不存在返回 nil。
+func agentProjectDirs(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		dir := filepath.Join(root, e.Name())
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue // symlink、普通文件跳过
+		}
+		out = append(out, dir)
+	}
+	return out, nil
+}
+
+// ompSessionTitle 读 OMP 会话文件第一行 {"type":"title","title":"..."}；
+// 不是 title 记录、标题为空或过长时返回空。
+func ompSessionTitle(p string) string {
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 4<<10))
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(string(data), "\n")
+	var h struct {
+		Type  string `json:"type"`
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal([]byte(line), &h); err != nil || h.Type != "title" {
+		return ""
+	}
+	name := strings.TrimSpace(h.Title)
+	if name == "" || utf8.RuneCountInString(name) > 256 {
+		return ""
+	}
+	return name
+}
+
+// piHistory 列出 ~/.pi/agent/sessions/<project>/<timestamp>_<id>.jsonl 会话文件；
+// 标题用 mtime 加会话的 cwd（读不到 cwd 时只用 mtime）。
+func piHistory(ctx context.Context, env *Env) ([]Candidate, error) {
+	root := filepath.Clean(env.expand("~/.pi/agent/sessions"))
+	projects, err := agentProjectDirs(root)
+	if err != nil {
+		return nil, err
+	}
+	var out []Candidate
+	for _, projectDir := range projects {
+		entries, err := os.ReadDir(projectDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !sessionFileRe.MatchString(name) {
+				continue
+			}
+			p := filepath.Join(projectDir, name)
+			fi, err := os.Lstat(p)
+			if err != nil || !fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
+				continue // symlink、非普通文件跳过
+			}
+			if validatePath(p, env, true) != nil {
+				continue
+			}
+			t := fi.ModTime().Local().Format(i18n.T("1月2日 15:04"))
+			title := t
+			if cwd := claudeProjectPath(p); cwd != "" {
+				title = i18n.Tf("%s · %s", t, cwd)
+			}
+			out = append(out, Candidate{
+				Path:    p,
+				Target:  Whole,
+				Confirm: true,
+				Title:   title,
+				Group:   "Pi",
+				Note:    i18n.T("移到废纸篓后可以从废纸篓找回"),
+			})
+		}
+	}
+	return out, nil
+}
+
+// ompHistory 列出 ~/.omp/agent/sessions/<project>/<timestamp>_<id>.jsonl 会话文件，
+// 把同名配套目录作为 Extra 一起移走；锁被持有的会话跳过。
+func ompHistory(ctx context.Context, env *Env) ([]Candidate, error) {
+	root := filepath.Clean(env.expand("~/.omp/agent/sessions"))
+	projects, err := agentProjectDirs(root)
+	if err != nil {
+		return nil, err
+	}
+	var out []Candidate
+	for _, projectDir := range projects {
+		entries, err := os.ReadDir(projectDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !sessionFileRe.MatchString(name) {
+				continue
+			}
+			p := filepath.Join(projectDir, name)
+			fi, err := os.Lstat(p)
+			if err != nil || !fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
+				continue // symlink、非普通文件跳过
+			}
+			if validatePath(p, env, true) != nil {
+				continue
+			}
+			if flockHeld(filepath.Join(projectDir, "."+name+".lock.os")) {
+				continue // 正在写入的会话跳过
+			}
+			t := fi.ModTime().Local().Format(i18n.T("1月2日 15:04"))
+			title := ompSessionTitle(p)
+			if title == "" {
+				title = t
+				if cwd := claudeProjectPath(p); cwd != "" {
+					title = i18n.Tf("%s · %s", t, cwd)
+				}
+			}
+			var extra []string
+			dir := filepath.Join(projectDir, strings.TrimSuffix(name, ".jsonl"))
+			if di, err := os.Lstat(dir); err == nil && di.IsDir() && di.Mode()&os.ModeSymlink == 0 && validatePath(dir, env, true) == nil {
+				extra = []string{dir}
+			}
+			out = append(out, Candidate{
+				Path:    p,
+				Target:  Whole,
+				Confirm: true,
+				Title:   title,
+				Group:   "OMP",
+				ModTime: fi.ModTime(),
+				Note:    i18n.T("移到废纸篓后可以从废纸篓找回"),
+				Extra:   extra,
+			})
+		}
+	}
+	return out, nil
+}
+
+// dshTranscriptNames 是 DeepSeek Harness 会话目录里的转录文件名。
+var dshTranscriptNames = []string{"session.v4.jsonl.zstd", "session.jsonl.zstd"}
+
+// dshHistory 列出 ~/.dsh/sessions/<project>/<session-dir>/ 下含转录文件的会话目录；
+// 整个会话目录一起移走，锁被持有的会话跳过。
+func dshHistory(ctx context.Context, env *Env) ([]Candidate, error) {
+	root := filepath.Clean(env.expand("~/.dsh/sessions"))
+	projects, err := agentProjectDirs(root)
+	if err != nil {
+		return nil, err
+	}
+	var out []Candidate
+	for _, projectDir := range projects {
+		sessionDirs, err := agentProjectDirs(projectDir)
+		if err != nil {
+			continue
+		}
+		for _, dir := range sessionDirs {
+			if validatePath(dir, env, true) != nil {
+				continue
+			}
+			var mt time.Time
+			found := false
+			for _, n := range dshTranscriptNames {
+				tp := filepath.Join(dir, n)
+				ti, err := os.Lstat(tp)
+				if err != nil || !ti.Mode().IsRegular() || ti.Mode()&os.ModeSymlink != 0 {
+					continue // symlink、非普通文件跳过
+				}
+				if validatePath(tp, env, true) != nil {
+					continue
+				}
+				found = true
+				if ti.ModTime().After(mt) {
+					mt = ti.ModTime()
+				}
+			}
+			if !found {
+				continue
+			}
+			if flockHeld(filepath.Join(dir, "session.lock")) {
+				continue // 正在写入的会话跳过
+			}
+			out = append(out, Candidate{
+				Path:    dir,
+				Target:  Whole,
+				Confirm: true,
+				Title:   mt.Local().Format(i18n.T("1月2日 15:04")),
+				Group:   "DeepSeek Harness",
+				ModTime: mt,
+				Note:    i18n.T("移到废纸篓后可以从废纸篓找回"),
+			})
+		}
 	}
 	return out, nil
 }
