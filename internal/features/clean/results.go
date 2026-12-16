@@ -329,6 +329,8 @@ func (m *Module) itemRow(c *ui.Context, t kit.Theme, it core.Item, title string)
 			if it.Block == core.BlockFDA {
 				m.settingsLink(c, "fda", i18n.T("去设置"))
 			}
+		case it.NeedsAdmin:
+			tag(c, i18n.T("需确认 · 需要管理员权限"), orange).Tooltip(it.Note)
 		case it.Uncertain || !it.Default:
 			tag(c, i18n.T("需确认"), orange).Tooltip(it.Note)
 		case len(it.Command) > 0:
@@ -454,6 +456,15 @@ func (m *Module) confirmDialog(c *ui.Context, t kit.Theme) {
 				}
 				if emptyTrash {
 					line(i18n.T("包括清空废纸篓：里面的文件会被永久删除。"), orange)
+				}
+				hasAdmin := false
+				for _, it := range sel {
+					if it.NeedsAdmin {
+						hasAdmin = true
+					}
+				}
+				if hasAdmin {
+					line(i18n.T("包含系统级残留：清理时会弹一次管理员密码框。"), orange)
 				}
 				line(i18n.T("清理时相关 app 如果正在运行，会自动跳过；过程中可以取消，当前这一项做完就停。"), t.Muted)
 			})

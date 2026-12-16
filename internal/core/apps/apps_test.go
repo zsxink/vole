@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"vole/internal/core/fsops"
+	"vole/internal/core/leftovers"
 )
 
 // fake 是测试环境：家目录、应用程序目录、Caskroom 都在临时目录里；plutil 用真的（只读临时目录里的文件），
@@ -47,9 +48,13 @@ func newFake(t *testing.T) *fake {
 	f.Env = &Env{
 		Home: home, Roots: []string{filepath.Join(root, "Applications"), filepath.Join(home, "Applications")},
 		CaskRoots: []string{filepath.Join(root, "Caskroom")}, LogDir: filepath.Join(root, "logs"),
-		DarwinCache: filepath.Join(root, "dcache"), Languages: []string{"zh-Hans", "en"}, SelfID: SelfBundleID,
+		DarwinCache: filepath.Join(root, "dcache"), DarwinTemp: filepath.Join(root, "dtemp"),
+		Languages: []string{"zh-Hans", "en"}, SelfID: SelfBundleID,
 		Now: time.Now, QuitWait: 300 * time.Millisecond, KillWait: 200 * time.Millisecond,
 		LookPath: func(name string) (string, error) { return "", exec.ErrNotFound },
+		LeftoverRoots: &leftovers.Roots{
+			Library: filepath.Join(root, "syslib"), LocalBin: filepath.Join(root, "sysbin"), Receipts: filepath.Join(root, "sysreceipts"),
+		},
 	}
 	f.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		f.mu.Lock()
@@ -287,6 +292,10 @@ func TestFilesRules(t *testing.T) {
 	write(t, L+"/LaunchAgents/com.foo.agent.plist", plist(map[string]any{"Label": "com.foo.agent", "Program": app + "/Contents/MacOS/Foo Studio"}))
 	write(t, L+"/LaunchAgents/com.other.plist", plist(map[string]any{"Label": "com.other", "Program": "/usr/local/bin/other"}))
 	write(t, f.DarwinCache+"/com.foo.studio/x", "c")
+	write(t, f.DarwinTemp+"/com.foo.studio/x", "t")
+	write(t, f.DarwinTemp+"/com.apple.WebKit.GPU+com.foo.studio/x", "g")
+	write(t, f.DarwinCache+"/com.apple.WebKit.Networking+com.foo.studio/x", "n")
+	write(t, f.DarwinTemp+"/com.apple.WebKit.WebContent+com.other.app/x", "o")
 	write(t, h+"/.config/foo studio/c", "c")
 	// 只剩元数据的 Container 空壳：不报
 	write(t, L+"/Containers/com.foo.studio/.com.apple.containermanagerd.metadata.plist", "m")
@@ -324,8 +333,21 @@ func TestFilesRules(t *testing.T) {
 	if !m["~/library/launchagents/com.foo.agent.plist"].Agent {
 		t.Error("Program 指向 app 里面的 LaunchAgent 应标出")
 	}
-	if dc, ok := m[strings.ToLower(f.DarwinCache+"/com.foo.studio")]; !ok || dc.Kind != KindCache {
-		t.Error("/var/folders 下的临时缓存应算缓存")
+	if dc, ok := m[strings.ToLower(f.DarwinCache+"/com.foo.studio")]; !ok || dc.Kind != KindCache || !dc.Default {
+		t.Error("/var/folders 下的临时缓存应算缓存、默认勾选")
+	}
+	for _, p := range []string{
+		f.DarwinTemp + "/com.foo.studio",
+		f.DarwinTemp + "/com.apple.WebKit.GPU+com.foo.studio",
+		f.DarwinCache + "/com.apple.WebKit.Networking+com.foo.studio",
+	} {
+		got, ok := m[strings.ToLower(p)]
+		if !ok || got.Kind != KindCache || !got.Default {
+			t.Errorf("%s 应算缓存、默认勾选：%+v", p, got)
+		}
+	}
+	if got, ok := m[strings.ToLower(f.DarwinTemp+"/com.apple.WebKit.WebContent+com.other.app")]; ok {
+		t.Errorf("别的 app 的 WebKit 临时目录不该找到：%+v", got)
 	}
 	for _, p := range []string{"~/Library/LaunchAgents/com.other.plist", "~/Library/Logs/DiagnosticReports/Other_2026.ips",
 		"~/Library/Application Support/Unrelated", "~/Library/Containers/com.foo.studio"} {
@@ -426,6 +448,9 @@ func TestRunMovesToTrashAndQuits(t *testing.T) {
 	L := h + "/Library"
 	app := mkApp(t, A+"/Foo.app", "com.foo.app", nil)
 	write(t, L+"/Caches/com.foo.app/c", "cache")
+	write(t, f.DarwinTemp+"/com.foo.app/t", "temp")
+	write(t, f.DarwinTemp+"/com.apple.WebKit.GPU+com.foo.app/g", "gpu")
+	write(t, f.DarwinTemp+"/com.apple.WebKit.WebContent+com.other.app/o", "other")
 	write(t, L+"/Application Support/com.foo.app/db", "data")
 	write(t, L+"/LaunchAgents/com.foo.app.plist", plist(map[string]any{"Label": "com.foo.app"}))
 	keep := write(t, h+"/Documents/important.txt", "keep")
@@ -460,8 +485,12 @@ func TestRunMovesToTrashAndQuits(t *testing.T) {
 	}
 	rep = Run(context.Background(), f.Env, []Plan{{foo, pick}}, RunOptions{Quit: true})
 	o := rep.Outcomes[0]
-	if o.Status != StatusDone || exists(app) || exists(L+"/Caches/com.foo.app") || exists(L+"/LaunchAgents/com.foo.app.plist") {
+	if o.Status != StatusDone || exists(app) || exists(L+"/Caches/com.foo.app") || exists(L+"/LaunchAgents/com.foo.app.plist") ||
+		exists(f.DarwinTemp+"/com.foo.app") || exists(f.DarwinTemp+"/com.apple.WebKit.GPU+com.foo.app") {
 		t.Fatalf("应移到废纸篓：%+v", o)
+	}
+	if !exists(f.DarwinTemp + "/com.apple.WebKit.WebContent+com.other.app") {
+		t.Fatal("别的 app 的 WebKit 临时目录不能动")
 	}
 	if !exists(h+"/.Trash/Foo.app") || !exists(h+"/.Trash/com.foo.app") {
 		t.Fatal("应在临时家目录的废纸篓里")
@@ -563,7 +592,7 @@ func TestFinderErrors(t *testing.T) {
 	for in, want := range map[error]string{
 		errors.New("移到废纸篓失败：execution error: Not authorized to send Apple events to Finder. (-1743)"): "自动化",
 		errors.New("移到废纸篓失败：execution error: User canceled. (-128)"):                                  "已取消",
-		fsops.ErrFinderTimeout:                        "超时",
+		fsops.ErrFinderTimeout: "超时",
 		fmt.Errorf("包了一层：%w", fsops.ErrFinderTimeout): "超时", // 按错误类型判断，不比较文字
 	} {
 		if got := finderError(in).Error(); !strings.Contains(got, want) {
@@ -630,5 +659,74 @@ func TestProductRules(t *testing.T) {
 	}
 	if _, ok := jb["~/library/application support/jetbrains/golandbackup"]; ok {
 		t.Error("同前缀但不是版本号的目录不碰")
+	}
+}
+
+func TestLeftoversAfterUninstall(t *testing.T) {
+	f := newFake(t)
+	A, h := f.apps(), f.Home
+	mkApp(t, A+"/Rewards.app", "com.microsoft.rewards.desktop", nil)
+	personalDir := filepath.Join(h, "Library/Application Support/com.microsoft.rewards.desktop")
+	write(t, filepath.Join(personalDir, "state"), "x")
+	otherDir := filepath.Join(h, "Library/Caches/com.microsoft.rewards.desktop")
+	write(t, filepath.Join(otherDir, "keep"), "y")
+	webkit := filepath.Join(f.DarwinTemp, "com.apple.WebKit.GPU+com.microsoft.rewards.desktop")
+	write(t, filepath.Join(webkit, "blob"), "x")
+	base := filepath.Dir(h) // root 已解析过 symlink
+	roots := leftovers.Roots{
+		Library: filepath.Join(base, "Library"), LocalBin: filepath.Join(base, "bin"), Receipts: filepath.Join(base, "receipts"),
+	}
+	_ = roots
+	f.Env.LeftoverRoots = &roots
+	rewards := filepath.Join(roots.Library, "Application Support/Microsoft/Rewards")
+	write(t, filepath.Join(rewards, "data"), "x")
+	receipt := filepath.Join(roots.Receipts, "com.microsoft.rewards.desktop.plist")
+	write(t, receipt, "x")
+
+	list := must(List(context.Background(), f.Env, ListOptions{}))
+	app := byName(list)["Rewards.app"]
+	items := Leftovers(context.Background(), f.Env, app, list, map[string]bool{otherDir: true})
+	byPath := map[string]Leftover{}
+	for _, it := range items {
+		byPath[it.Path] = it
+	}
+	if _, ok := byPath[otherDir]; ok {
+		t.Fatal("用户取消勾选的个人数据不应再次弹出")
+	}
+	if _, ok := byPath[personalDir]; !ok {
+		t.Fatal("用户级残留应列出")
+	}
+	if it, ok := byPath[webkit]; !ok || it.NeedsAdmin || !it.Default {
+		t.Fatalf("WebKit 临时残留：%+v", it)
+	}
+	if it, ok := byPath[rewards]; !ok || !it.NeedsAdmin || !it.Default {
+		t.Fatalf("Rewards 系统残留：%+v", it)
+	}
+	if it, ok := byPath[receipt]; !ok || !it.NeedsAdmin || it.PackageID != "com.microsoft.rewards.desktop" {
+		t.Fatalf("receipt 项：%+v", it)
+	}
+
+	f.RunAdmin = func(_ context.Context, script string) ([]byte, error) {
+		if !strings.Contains(script, "pkgutil --forget 'com.microsoft.rewards.desktop'") {
+			t.Fatalf("管理员脚本应注销安装包：\n%s", script)
+		}
+		var out strings.Builder
+		idx := 0
+		for _, it := range items {
+			if it.NeedsAdmin {
+				out.WriteString(fmt.Sprintf("VOLE:%d:OK\n", idx))
+				idx++
+			}
+		}
+		return []byte(out.String()), nil
+	}
+	res := CleanLeftovers(context.Background(), f.Env, items)
+	for _, r := range res {
+		if !r.OK {
+			t.Fatalf("清理失败：%+v", r)
+		}
+	}
+	if !exists(filepath.Join(h, ".Trash", "com.microsoft.rewards.desktop")) || exists(personalDir) {
+		t.Fatal("用户级残留应移到废纸篓")
 	}
 }

@@ -576,40 +576,193 @@ func (m *Module) doneView(c *ui.Context, t kit.Theme) {
 			problems = append(problems, o)
 		}
 	}
-	ui.Column(c).Fill().Center().Gap(12).Padding(kit.PageTop, kit.PageX, 40, kit.PageX).Children(func() {
-		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(kit.PageTop).DragWindow()
-		kit.Art(c, kit.ArtCleanDone, kit.ArtM)
-		ui.Text(c, i18n.T("已移到废纸篓 ")+kit.HumanSize(size)).Font(kit.Mono).FontSize(kit.TextDisplay).FontWeight(kit.WeightSemibold).SingleLine()
-		sub := fmt.Sprintf(i18n.T("移除了 %d 个 App，共 %d 项；空间要清空废纸篓后才释放"), done, moved)
-		if rep.Canceled {
-			canceled := 0
-			for _, o := range rep.Outcomes {
-				if o.Status == core.StatusCanceled {
-					canceled++
+	ui.Box(c).Fill().Children(func() {
+		ui.Column(c).Fill().Center().Gap(12).Padding(kit.PageTop, kit.PageX, 40, kit.PageX).Children(func() {
+			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(kit.PageTop).DragWindow()
+			kit.Art(c, kit.ArtCleanDone, kit.ArtM)
+			ui.Text(c, i18n.T("已移到废纸篓 ")+kit.HumanSize(size)).Font(kit.Mono).FontSize(kit.TextDisplay).FontWeight(kit.WeightSemibold).SingleLine()
+			sub := fmt.Sprintf(i18n.T("移除了 %d 个 App，共 %d 项；空间要清空废纸篓后才释放"), done, moved)
+			if rep.Canceled {
+				canceled := 0
+				for _, o := range rep.Outcomes {
+					if o.Status == core.StatusCanceled {
+						canceled++
+					}
 				}
+				sub = fmt.Sprintf(i18n.T("移除了 %d 个 App；已取消，剩下 %d 个没有处理"), done, canceled)
 			}
-			sub = fmt.Sprintf(i18n.T("移除了 %d 个 App；已取消，剩下 %d 个没有处理"), done, canceled)
-		}
-		ui.Text(c, sub).FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
-		if len(problems) > 0 {
-			ui.Column(c.Key("problems")).Width(640).MaxHeight(260).Margin(10, 0, 0, 0).Radius(kit.RadiusL).Background(t.Surface).Clip().Children(func() {
-				ui.Text(c, fmt.Sprintf(i18n.T("%d 个 App 没有完全移除"), len(problems))).FontSize(kit.TextSecondary).FontWeight(kit.WeightSemibold).
-					TextColor(t.Muted).Padding(12, 16, 6, 16)
-				ui.Scroll(c.Key("list")).FillWidth().MinHeight(0).Grow(1).Children(func() {
-					ui.Column(c).FillWidth().Padding(0, 8, 8, 8).Children(func() {
-						for _, o := range problems {
-							m.problemRow(c, t, o)
-						}
+			ui.Text(c, sub).FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
+			if len(problems) > 0 {
+				ui.Column(c.Key("problems")).Width(640).MaxHeight(260).Margin(10, 0, 0, 0).Radius(kit.RadiusL).Background(t.Surface).Clip().Children(func() {
+					ui.Text(c, fmt.Sprintf(i18n.T("%d 个 App 没有完全移除"), len(problems))).FontSize(kit.TextSecondary).FontWeight(kit.WeightSemibold).
+						TextColor(t.Muted).Padding(12, 16, 6, 16)
+					ui.Scroll(c.Key("list")).FillWidth().MinHeight(0).Grow(1).Children(func() {
+						ui.Column(c).FillWidth().Padding(0, 8, 8, 8).Children(func() {
+							for _, o := range problems {
+								m.problemRow(c, t, o)
+							}
+						})
 					})
 				})
+			}
+			if len(m.leftoverFailed) > 0 {
+				ui.Text(c, fmt.Sprintf(i18n.T("%d 项残留没有清理"), len(m.leftoverFailed))).FontSize(kit.TextBody).TextColor(red).SingleLine()
+				for i, r := range m.leftoverFailed {
+					if i >= 4 {
+						ui.Text(c, fmt.Sprintf(i18n.T("还有 %d 项…"), len(m.leftoverFailed)-4)).FontSize(kit.TextCaption).TextColor(t.Faint).SingleLine()
+						break
+					}
+					ui.Text(c, m.pretty(r.Item.Path)+i18n.T("：")+r.Reason).Font(kit.Mono).FontSize(kit.TextCaption).TextColor(t.Faint).SingleLine().Ellipsis("…").MaxWidth(640)
+				}
+			} else if m.leftoverCleaned > 0 && len(m.leftovers) == 0 && !m.leftoverLoading {
+				ui.Text(c, fmt.Sprintf(i18n.T("已清理 %d 项残留"), m.leftoverCleaned)).FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
+			}
+			ui.Row(c).Gap(10).Margin(14, 0, 0, 0).Children(func() {
+				kit.PillButton(c.Key("trash"), t, i18n.T("打开废纸篓"), false).OnClick(func() { m.openPath(m.be.TrashDir()) })
+				kit.PillButton(c.Key("log"), t, i18n.T("查看日志"), false).OnClick(func() { m.openPath(m.be.LogDir()) })
+				kit.PillButton(c.Key("ok"), t, i18n.T("完成"), true).OnClick(m.finish)
 			})
+		})
+		if m.leftoverLoading || len(m.leftovers) > 0 {
+			m.leftoverDialog(c, t)
 		}
-		ui.Row(c).Gap(10).Margin(14, 0, 0, 0).Children(func() {
-			kit.PillButton(c.Key("trash"), t, i18n.T("打开废纸篓"), false).OnClick(func() { m.openPath(m.be.TrashDir()) })
-			kit.PillButton(c.Key("log"), t, i18n.T("查看日志"), false).OnClick(func() { m.openPath(m.be.LogDir()) })
-			kit.PillButton(c.Key("ok"), t, i18n.T("完成"), true).OnClick(m.finish)
+	})
+}
+
+// leftoverDialog 是卸载完成后的残留清理弹窗：默认全勾，系统级项会要求一次管理员授权。
+func (m *Module) leftoverDialog(c *ui.Context, t kit.Theme) {
+	var app core.App
+	if m.report != nil {
+		for _, o := range m.report.Outcomes {
+			if o.Status == core.StatusDone {
+				app = o.App
+				break
+			}
+		}
+	}
+	sel := m.selectedLeftovers()
+	ui.Box(c.Key("leftover-dialog")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
+		ui.ButtonBase(c.Key("scrim")).Label(i18n.T("跳过清理残留")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+			Background(ui.RGBA(0, 0, 0, 0.55)).OnClick(func() {
+			if !m.leftoverBusy {
+				m.leftovers, m.leftoverSel = nil, map[string]bool{}
+			}
+		})
+		ui.Column(c.Key("dialog")).Attach(ui.AnchorCenter, ui.AnchorCenter).Width(560).Padding(24, 26).Gap(12).Radius(18).Background(ui.Hex("#2a1c20")).
+			Border(1, ui.RGBA(255, 255, 255, 0.08)).Shadow(0, 20, 60, 0, ui.RGBA(0, 0, 0, 0.5)).Children(func() {
+			if m.leftoverLoading {
+				ui.Text(c, i18n.T("正在检查卸载残留…")).FontSize(kit.TextLargeTitle).FontWeight(kit.WeightSemibold).SingleLine()
+				ui.Text(c, i18n.T("检查是否还有缓存、临时目录和系统级残留")).FontSize(kit.TextSecondary).TextColor(t.Muted).SingleLine()
+				return
+			}
+			ui.Row(c).Gap(10).Children(func() {
+				if app.Path != "" {
+					m.appIcon(c, t, app, 32)
+				}
+				ui.Column(c).Gap(2).Children(func() {
+					ui.Text(c, i18n.T("卸载完成，还有这些残留")).FontSize(kit.TextLargeTitle).FontWeight(kit.WeightSemibold).SingleLine()
+					ui.Text(c, app.Name).FontSize(kit.TextSecondary).TextColor(t.Muted).SingleLine()
+				})
+			})
+			ui.Scroll(c.Key("leftover-list")).FillWidth().MaxHeight(360).MinHeight(0).Children(func() {
+				ui.Column(c).FillWidth().Gap(10).Children(func() {
+					for _, g := range []struct {
+						admin bool
+						title string
+					}{{false, i18n.T("待移除")}, {true, i18n.T("需确认")}} {
+						var items []core.Leftover
+						for _, it := range m.leftovers {
+							if it.NeedsAdmin == g.admin {
+								items = append(items, it)
+							}
+						}
+						if len(items) == 0 {
+							continue
+						}
+						allOn := true
+						for _, it := range items {
+							if !m.leftoverSel[it.Path] {
+								allOn = false
+							}
+						}
+						ui.Column(c.Key(g.title)).FillWidth().Gap(2).Children(func() {
+							ui.Row(c).FillWidth().Gap(8).Children(func() {
+								ui.Text(c, g.title).FontSize(kit.TextBody).FontWeight(kit.WeightSemibold).SingleLine()
+								ui.Spacer(c)
+								link := ui.ButtonBase(c.Key("toggle")).Label(i18n.T("切换全选")).TextColor(red).FontSize(kit.TextSecondary).Shrink(0)
+								if link.Hovered() {
+									link.TextColor(white)
+								}
+								label := i18n.T("全选")
+								if allOn {
+									label = i18n.T("取消全选")
+								}
+								link.Children(func() { ui.Text(c, label).SingleLine() })
+								admin := g.admin
+								link.OnClick(func() { m.toggleLeftoverGroup(admin) })
+							})
+							for _, it := range items {
+								ui.Row(c.Key(it.Path)).FillWidth().MinHeight(40).Padding(0, 8).Gap(10).Radius(kit.RadiusM).Children(func() {
+									state := kit.Unchecked
+									if m.leftoverSel[it.Path] {
+										state = kit.Checked
+									}
+									p := it.Path
+									kit.Check(c.Key("check"), t, i18n.T("勾选 ")+p, state, red, m.leftoverBusy).OnClick(func() { m.leftoverSel[p] = !m.leftoverSel[p] })
+									ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+										ui.Text(c, m.pretty(p)).Font(kit.Mono).FontSize(kit.TextSecondary).SingleLine().Ellipsis("…").FillWidth()
+									})
+									if it.NeedsAdmin {
+										tag(c, i18n.T("需要管理员权限"), orange)
+									}
+									size := kit.HumanSize(it.Size)
+									if it.Size == 0 {
+										size = i18n.T("空")
+									}
+									ui.Text(c, size).Font(kit.Mono).FontSize(kit.TextSecondary).TextColor(t.Muted).Width(72).Shrink(0).TextAlign(ui.End).SingleLine()
+								})
+							}
+						})
+					}
+					if selNeedsAdmin(sel) {
+						ui.Text(c, i18n.T("系统级项清理时会弹一次管理员密码框；部分项会停止后台服务并注销安装包记录。")).FontSize(kit.TextCaption).TextColor(t.Faint).MaxLines(2).FillWidth()
+					}
+				})
+			})
+			ui.Row(c).FillWidth().Gap(10).Justify(ui.End).Margin(4, 0, 0, 0).Children(func() {
+				skip := kit.PillButton(c.Key("skip"), t, i18n.T("跳过"), false).Disabled(m.leftoverBusy)
+				skip.OnClick(func() { m.leftovers, m.leftoverSel = nil, map[string]bool{} })
+				label := i18n.T("清理 ") + kit.HumanSize(sizeOfLeftovers(sel))
+				done := ui.ButtonBase(c.Key("clean")).Label(label).Height(kit.ControlL).Padding(0, 20).Radius(kit.ControlL / 2).
+					FontSize(kit.TextBody).FontWeight(kit.WeightSemibold).Background(white).TextColor(ink).Disabled(len(sel) == 0 || m.leftoverBusy)
+				if len(sel) == 0 || m.leftoverBusy {
+					done.Opacity(0.4)
+				}
+				if m.leftoverBusy {
+					label = i18n.T("正在清理…")
+				}
+				done.Children(func() { ui.Text(c, label).SingleLine() })
+				done.OnClick(m.cleanLeftovers)
+			})
 		})
 	})
+}
+
+func selNeedsAdmin(items []core.Leftover) bool {
+	for _, it := range items {
+		if it.NeedsAdmin {
+			return true
+		}
+	}
+	return false
+}
+
+func sizeOfLeftovers(items []core.Leftover) int64 {
+	var n int64
+	for _, it := range items {
+		n += it.Size
+	}
+	return n
 }
 
 func (m *Module) problemRow(c *ui.Context, t kit.Theme, o core.Outcome) {

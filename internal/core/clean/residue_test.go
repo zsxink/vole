@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"vole/internal/core/leftovers"
 )
 
 // writeApp 在 dir 下造一个 .app（Info.plist 是 XML plist，plutil 用真的读）。
@@ -586,6 +588,77 @@ func TestResidueSkipsKnownNonAppIDs(t *testing.T) {
 	}
 }
 
+func TestResidueTempLeftovers(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	f.procs.BundleIDs["com.running.app"] = "/Applications/Running.app"
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.DarwinCache = filepath.Join(base, "C")
+	f.DarwinTemp = filepath.Join(base, "T")
+	for _, d := range []string{f.DarwinCache, f.DarwinTemp} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAt := func(p string, size int) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]string{
+		filepath.Join(f.DarwinTemp, "com.gone.temp"):                                "com.gone.temp",
+		filepath.Join(f.DarwinTemp, "com.apple.WebKit.GPU+com.gone.webkit"):         "com.gone.webkit",
+		filepath.Join(f.DarwinCache, "com.gone.cache"):                              "com.gone.cache",
+		filepath.Join(f.DarwinCache, "com.apple.WebKit.Networking+com.gone.webkit"): "com.gone.webkit",
+		filepath.Join(f.DarwinTemp, "com.apple.WebKit.WebContent+com.gone.webkit"):  "com.gone.webkit",
+	}
+	for p := range want {
+		writeAt(filepath.Join(p, "blob"), 1000)
+	}
+	// 不该列出：已装 / 运行中 app、系统项、不是 bundle id 的 WebKit 临时目录、别的普通名字
+	for _, p := range []string{
+		filepath.Join(f.DarwinTemp, "com.installed.app"),
+		filepath.Join(f.DarwinTemp, "com.apple.WebKit.GPU+com.installed.app"),
+		filepath.Join(f.DarwinTemp, "com.running.app"),
+		filepath.Join(f.DarwinTemp, "com.apple.WebKit.GPU+com.apple.foo"),
+		filepath.Join(f.DarwinTemp, "com.apple.SafariAgent"),
+		filepath.Join(f.DarwinTemp, "com.apple.WebKit.GPU+Echo-123abc"),
+		filepath.Join(f.DarwinTemp, "com.apple.WebKit.GPU"),
+		filepath.Join(f.DarwinTemp, "plain"),
+	} {
+		writeAt(filepath.Join(p, "blob"), 1000)
+	}
+	res := scanAll(t, f)
+	for p, group := range want {
+		it := mustFind(t, res, "residue.bundles:"+p)
+		if it.Group != group {
+			t.Errorf("%s 的 Group = %q，应为 %q", p, it.Group, group)
+		}
+	}
+	cat, _ := categoryOf(res, CatResidue)
+	for _, it := range cat.Items {
+		if _, ok := want[it.Path]; !ok {
+			t.Errorf("不该列出 %s", it.ID)
+		}
+	}
+	// 清理这些临时残留也要能通过复核并移到废纸篓
+	it := mustFind(t, res, "residue.bundles:"+filepath.Join(f.DarwinTemp, "com.gone.temp"))
+	rep := Run(context.Background(), f.Env, []Item{it}, RunOptions{})
+	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusDone {
+		t.Fatalf("临时残留应移到废纸篓：%+v", rep.Outcomes)
+	}
+	if exists(it.Path) || !exists(filepath.Join(f.Home, ".Trash", "com.gone.temp")) {
+		t.Fatal("应移到废纸篓")
+	}
+}
+
 func TestResidueActiveLaunchAgentWithNonJSONPlist(t *testing.T) {
 	f := newFakeEnv(t)
 	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
@@ -614,5 +687,81 @@ func TestResidueActiveLaunchAgentWithNonJSONPlist(t *testing.T) {
 		if it.ID == "residue.bundles:~/Library/LaunchAgents/com.gone.active.data.plist" {
 			t.Fatalf("含 data/date 的活跃 LaunchAgent 不该列出：%s", it.ID)
 		}
+	}
+}
+
+func TestResidueScansSystemLeftoversAndMicrosoftTemp(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	writeApp(t, f.AppRoots[0], "Microsoft Edge.app", "com.microsoft.edgemac") // 同厂商已装 app 不应挡掉已知卸载残留
+	rtemp := func(name string) string {
+		d := filepath.Join(t.TempDir(), name)
+		_ = os.MkdirAll(d, 0o755)
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			d = real
+		}
+		return d
+	}
+	f.DarwinTemp = rtemp("T")
+	f.DarwinCache = rtemp("C")
+	_ = os.MkdirAll(f.DarwinTemp, 0o755)
+	_ = os.MkdirAll(f.DarwinCache, 0o755)
+	roots := leftovers.Roots{
+		Library:  rtemp("Library"),
+		LocalBin: rtemp("bin"),
+		Receipts: rtemp("receipts"),
+	}
+	f.LeftoverRoots = &roots
+	writeRoot := func(p string, size int) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rewards := filepath.Join(roots.Library, "Application Support/Microsoft/Rewards")
+	writeRoot(filepath.Join(rewards, "data"), 8000)
+	receipt := filepath.Join(roots.Receipts, "com.microsoft.rewards.desktop.plist")
+	writeRoot(receipt, 1000)
+	writeRoot(filepath.Join(f.DarwinTemp, "com.apple.WebKit.GPU+com.microsoft.rewards.desktop/x"), 4000)
+
+	res := scanAll(t, f)
+	for _, p := range []string{rewards, receipt} {
+		it := mustFind(t, res, "residue.bundles:"+p)
+		if !it.NeedsAdmin {
+			t.Fatalf("%s 应标记 NeedsAdmin", p)
+		}
+		if p == receipt && it.PackageID != "com.microsoft.rewards.desktop" {
+			t.Fatalf("receipt 应带 PackageID：%q", it.PackageID)
+		}
+		if it.Group != "com.microsoft.rewards.desktop" {
+			t.Fatalf("%s Group = %q", p, it.Group)
+		}
+	}
+	if _, ok := find(res, "residue.bundles:"+filepath.Join(f.DarwinTemp, "com.apple.WebKit.GPU+com.microsoft.rewards.desktop")); !ok {
+		t.Fatal("Microsoft Rewards 的 WebKit 临时目录应能扫描到（保护前缀例外）")
+	}
+
+	// 清理系统级项：一次管理员调用，删除后标为已清理
+	it := mustFind(t, res, "residue.bundles:"+rewards)
+	var adminCalls int
+	f.RunAdmin = func(_ context.Context, script string) ([]byte, error) {
+		adminCalls++
+		if !strings.Contains(script, "/bin/mv ") {
+			t.Fatalf("脚本应移动残留：\n%s", script)
+		}
+		if err := os.RemoveAll(rewards); err != nil {
+			t.Fatal(err)
+		}
+		return []byte("VOLE:0:OK\n"), nil
+	}
+	rep := Run(context.Background(), f.Env, []Item{it}, RunOptions{})
+	if adminCalls != 1 || len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusDone {
+		t.Fatalf("系统残留清理结果：%d %#v", adminCalls, rep.Outcomes)
+	}
+	if exists(rewards) {
+		t.Fatal("系统残留应被删除")
 	}
 }

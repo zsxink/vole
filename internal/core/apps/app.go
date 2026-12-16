@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"vole/internal/core/fsops"
+	"vole/internal/core/leftovers"
 	"vole/internal/i18n"
 )
 
@@ -72,8 +73,12 @@ type Env struct {
 	CaskRoots   []string // Homebrew 的 Caskroom
 	LogDir      string   // 操作日志目录（和清理共用 operations.log）
 	DarwinCache string   // getconf DARWIN_USER_CACHE_DIR（/var/folders/.../C）；空 = 不找
+	DarwinTemp  string   // getconf DARWIN_USER_TEMP_DIR（/var/folders/.../T）；空 = 不找
 	Languages   []string // 系统首选语言（AppleLanguages），取本地化显示名
 	SelfID      string   // Vole 自己的 bundle id：不允许卸载
+	// LeftoverRoots 是系统级卸载残留的根目录；nil = 真实 /Library 等（测试里指向临时目录）
+	LeftoverRoots *leftovers.Roots
+	RunAdmin      func(ctx context.Context, script string) ([]byte, error)
 
 	Now       func() time.Time
 	Run       func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -111,15 +116,39 @@ func DefaultEnv() (*Env, error) {
 		Signal:    syscall.Kill,
 		Finder:    true,
 	}
+	roots := leftovers.DefaultRoots()
+	env.LeftoverRoots = &roots
+	env.RunAdmin = leftovers.RunAdminScript
 	env.Processes = func(ctx context.Context) ([]Proc, error) { return listProcesses(ctx, env.Run) }
-	if out, err := env.Run(context.Background(), "/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"); err == nil {
-		if d, err := filepath.EvalSymlinks(strings.TrimSpace(string(out))); err == nil {
-			env.DarwinCache = d // /var → /private/var：用真实路径，删前校验才过得了
+	for _, key := range []string{"DARWIN_USER_CACHE_DIR", "DARWIN_USER_TEMP_DIR"} {
+		out, err := env.Run(context.Background(), "/usr/bin/getconf", key)
+		if err != nil {
+			continue
+		}
+		d, err := filepath.EvalSymlinks(strings.TrimSpace(string(out)))
+		if err != nil {
+			continue
+		}
+		if key == "DARWIN_USER_CACHE_DIR" {
+			env.DarwinCache = d
+		} else {
+			env.DarwinTemp = d
 		}
 	}
 	// 显示名先取界面语言（简体中文或韩语，见 i18n.AppleLanguage），再按系统首选语言（Mole 命令行版只按系统语言；Mole app 显示的也是中文名）
 	env.Languages = append([]string{i18n.AppleLanguage()}, preferredLanguages(env.Run)...)
 	return env, nil
+}
+
+// deletionRoot 是删除路径校验的根目录：家目录，或 Darwin 用户缓存 / 临时目录。
+// 用真实路径（getconf 结果已解析 /var → /private/var），删前校验才过得了。
+func (e *Env) deletionRoot(p string) string {
+	for _, root := range []string{e.DarwinCache, e.DarwinTemp} {
+		if root != "" && strings.HasPrefix(p, root+"/") {
+			return root
+		}
+	}
+	return e.Home
 }
 
 func (e *Env) quitWait() time.Duration {

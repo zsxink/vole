@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"vole/internal/core/leftovers"
 	"vole/internal/i18n"
 )
 
@@ -236,7 +237,20 @@ const (
 	residueSaved
 	residueCookies
 	residueAgents
+	residueDarwin // Darwin 用户缓存 / 临时目录：<bundle id> 或 com.apple.WebKit.<进程>+<bundle id>
 )
+
+// webkitTempOwner 从 WebKit 网页进程的临时目录名（com.apple.WebKit.GPU+<bundle id>）取出 bundle id。
+func webkitTempOwner(name string) (string, bool) {
+	if !strings.HasPrefix(name, "com.apple.WebKit.") {
+		return "", false
+	}
+	_, owner, ok := strings.Cut(name, "+")
+	if !ok || owner == "" {
+		return "", false
+	}
+	return owner, true
+}
 
 type residueRoot struct {
 	rel  string
@@ -288,9 +302,18 @@ func residueCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
 		}
 	}
 
+	roots := append([]residueRoot(nil), residueRoots...)
+	for _, d := range []string{env.DarwinCache, env.DarwinTemp} {
+		if d != "" {
+			roots = append(roots, residueRoot{d, residueDarwin})
+		}
+	}
 	var out []Candidate
-	for _, root := range residueRoots {
+	for _, root := range roots {
 		dir := env.expand("~/" + root.rel)
+		if root.kind == residueDarwin {
+			dir = root.rel
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue // 根目录不存在或读不了：跳过这个位置，不列项（宁可不删）
@@ -332,16 +355,17 @@ func residueCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
 			if root.rel == "Library/Containers" && (id == "com.tencent.xinwechat" || id == "com.tencent.weworkmac") {
 				continue // 通讯工具类目已覆盖这些容器里的日志和缓存，不重复列出
 			}
-			if ix.owns(id) || ix.ownsGroup(id) {
+			if ix.owns(id) || (ix.ownsGroup(id) && !residueProtectedException(id)) {
 				continue
 			}
-			if residueSystemID(origID) || residueSystemID(id) || residueSystemID(raw) {
+			if residueSystemID(origID) || residueSystemID(id) || (root.kind != residueDarwin && residueSystemID(raw)) {
 				continue
 			}
 			if residueNonAppID(id) {
 				continue
 			}
-			if protectedName(origID) || protectedName(id) || protectedName(raw) || protectedPath(abs, env.Home) || whitelisted(abs, env) {
+			exempt := residueProtectedException(id)
+			if (!exempt && (protectedName(origID) || protectedName(id) || (root.kind != residueDarwin && protectedName(raw)))) || protectedPath(abs, env.Home) || whitelisted(abs, env) {
 				continue
 			}
 			if validatePath(abs, env, true) != nil {
@@ -360,7 +384,143 @@ func residueCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
 			out = append(out, Candidate{Path: abs, Target: Whole, Group: id})
 		}
 	}
+	// 系统级卸载残留（/Library、/usr/local/bin、receipts）：规则在 leftovers 包里维护。
+	rootsForLeftovers := leftovers.DefaultRoots()
+	if env.LeftoverRoots != nil {
+		rootsForLeftovers = *env.LeftoverRoots
+	}
+	lctx := ctx
+	lenv := &leftovers.Env{Home: env.Home, Roots: rootsForLeftovers, Now: env.Now, Run: env.Run, RunAdmin: env.RunAdmin}
+	seenSys := map[string]bool{}
+	for _, it := range leftovers.ScanAll(lctx, lenv) {
+		// 已知规则用的是精确 bundle id：同厂商其他已装 app（如 Microsoft Edge）不能挡掉 Rewards 残留。
+		if ix.owns(it.Group) {
+			continue
+		}
+		if validateLeftoverPath(it.Path, lenv) != nil {
+			continue
+		}
+		seenSys[it.Path] = true
+		out = append(out, Candidate{Path: it.Path, Target: Whole, Group: it.Group, NeedsAdmin: true,
+			LaunchLabel: it.LaunchLabel, PackageID: it.PackageID})
+	}
+	for _, c := range genericSystemCandidates(lenv, ix) {
+		if seenSys[c.Path] {
+			continue
+		}
+		seenSys[c.Path] = true
+		out = append(out, c)
+	}
 	return out, ctx.Err()
+}
+
+// genericSystemCandidates 扫 /Library 顶层和 receipts 里像 bundle id、但不属于已安装 app 的系统级残留。
+func genericSystemCandidates(env *leftovers.Env, ix *installedIndex) []Candidate {
+	var out []Candidate
+	add := func(p, raw string, kind residueKind, launch bool) {
+		p = filepath.Clean(p)
+		info, err := os.Lstat(p)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return
+		}
+		if validateLeftoverPath(p, env) != nil {
+			return
+		}
+		if parent := filepath.Dir(p); func() bool { real, err := filepath.EvalSymlinks(parent); return err != nil || real != parent }() {
+			return
+		}
+		idRaw, ok := residueID(kind, raw, info.Mode().IsRegular())
+		if !ok {
+			return
+		}
+		id := strings.ToLower(idRaw)
+		if residueSystemID(idRaw) || residueSystemID(id) || residueNonAppID(id) {
+			return
+		}
+		if ix.owns(id) || ix.ownsGroup(id) {
+			return
+		}
+		if (protectedName(idRaw) || protectedName(id)) && !residueProtectedException(id) {
+			return
+		}
+		c := Candidate{Path: p, Target: Whole, Group: id, NeedsAdmin: true}
+		if launch {
+			if strings.HasSuffix(raw, ".plist") {
+				c.LaunchLabel = strings.TrimSuffix(raw, ".plist")
+			}
+		}
+		out = append(out, c)
+	}
+	for _, root := range []struct {
+		rel  string
+		kind residueKind
+	}{
+		{"Application Support", residuePlain}, {"Caches", residuePlain}, {"Logs", residuePlain},
+		{"Preferences", residuePrefs}, {"LaunchAgents", residueAgents}, {"LaunchDaemons", residueAgents},
+		{"PrivilegedHelperTools", residuePlain},
+	} {
+		dir := filepath.Join(env.Roots.Library, root.rel)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			add(filepath.Join(dir, e.Name()), e.Name(), root.kind, root.rel == "LaunchDaemons")
+		}
+	}
+	if entries, err := os.ReadDir(env.Roots.Receipts); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if !strings.HasSuffix(name, ".plist") && !strings.HasSuffix(name, ".bom") {
+				continue
+			}
+			p := filepath.Join(env.Roots.Receipts, name)
+			info, err := os.Lstat(p)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			pkg := strings.TrimSuffix(strings.TrimSuffix(name, ".plist"), ".bom")
+			if !bundleLike.MatchString(pkg) {
+				continue
+			}
+			id := strings.ToLower(pkg)
+			if ix.owns(id) || (ix.ownsGroup(id) && !residueProtectedException(id)) {
+				continue
+			}
+			if (protectedName(pkg) || protectedName(id)) && !residueProtectedException(id) {
+				continue
+			}
+			if validateLeftoverPath(p, env) != nil {
+				continue
+			}
+			out = append(out, Candidate{Path: p, Target: Whole, Group: id, NeedsAdmin: true, PackageID: pkg})
+		}
+	}
+	return out
+}
+
+// residueProtectedException：明确知道属于某个已卸载 app 的厂商保护前缀例外。
+func residueProtectedException(id string) bool {
+	return id == "com.microsoft.rewards.desktop" || id == "com.microsoft.bing.sunfish.updater"
+}
+
+func validateLeftoverPath(p string, env *leftovers.Env) error {
+	if p == "" || !filepath.IsAbs(p) || p != filepath.Clean(p) {
+		return errors.New("路径不规范")
+	}
+	ok := false
+	for _, root := range []string{env.Roots.Library, env.Roots.LocalBin, env.Roots.Receipts} {
+		if root != "" && strings.HasPrefix(p, filepath.Clean(root)+"/") {
+			ok = true
+		}
+	}
+	if !ok {
+		return errors.New("不在系统残留目录里")
+	}
+	return nil
 }
 
 var (
@@ -410,6 +570,10 @@ func residueID(kind residueKind, raw string, isFile bool) (string, bool) {
 			return "", false
 		}
 		id = strings.TrimSuffix(raw, ".plist")
+	case residueDarwin:
+		if owner, ok := webkitTempOwner(raw); ok {
+			id = owner
+		}
 	}
 	if !bundleLike.MatchString(id) {
 		return "", false

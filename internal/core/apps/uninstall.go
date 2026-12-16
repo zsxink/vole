@@ -137,11 +137,7 @@ func runOne(ctx context.Context, env *Env, p Plan, opts RunOptions, log *fsops.O
 		if f.Kind == KindSystem {
 			continue // 系统级不处理
 		}
-		under := env.Home
-		if env.DarwinCache != "" && strings.HasPrefix(f.Path, env.DarwinCache+"/") {
-			under = env.DarwinCache
-		}
-		if err := fsops.CheckPath(f.Path, under); err != nil || protectedForUninstall(f.Path, env.Home) {
+		if err := fsops.CheckPath(f.Path, env.deletionRoot(f.Path)); err != nil || protectedForUninstall(f.Path, env.Home) {
 			o.Failures = append(o.Failures, prettyPath(env, f.Path)+i18n.T("：不能删"))
 			continue
 		}

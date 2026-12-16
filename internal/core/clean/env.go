@@ -12,15 +12,21 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"vole/internal/core/leftovers"
 	"vole/internal/i18n"
 )
 
 // Env 是清理用到的全部外部环境。测试里每一项都指向临时目录或假实现，绝不碰本机真实目录。
 type Env struct {
 	Home         string   // 家目录的真实路径（已解析 symlink）；所有规则路径都必须在它下面
+	DarwinCache  string   // getconf DARWIN_USER_CACHE_DIR（/var/folders/.../C）；空 = 不扫
+	DarwinTemp   string   // getconf DARWIN_USER_TEMP_DIR（/var/folders/.../T）；空 = 不扫
 	AppRoots     []string // 找已安装 .app 的根目录（卸载残留判断用）
 	ProjectRoots []string // 找 git 仓库 / Worktree 的项目根目录（AI 工具清理用）
 	LogDir       string   // 操作日志目录
+	// LeftoverRoots/RunAdmin：清理系统级卸载残留时用；LeftoverRoots nil 时用真实系统路径
+	LeftoverRoots *leftovers.Roots
+	RunAdmin      func(ctx context.Context, script string) ([]byte, error)
 
 	Now       func() time.Time
 	LookPath  func(name string) (string, error)                                      // 查工具
@@ -59,7 +65,25 @@ func DefaultEnv() (*Env, error) {
 		Getenv:       os.Getenv,
 		EtcDir:       "/etc",
 	}
+	roots := leftovers.DefaultRoots()
+	env.LeftoverRoots = &roots
+	env.RunAdmin = leftovers.RunAdminScript
 	env.Processes = func(ctx context.Context) (*ProcSnapshot, error) { return snapshotProcesses(ctx, env.Run) }
+	for _, key := range []string{"DARWIN_USER_CACHE_DIR", "DARWIN_USER_TEMP_DIR"} {
+		out, err := env.Run(context.Background(), "/usr/bin/getconf", key)
+		if err != nil {
+			continue
+		}
+		d, err := filepath.EvalSymlinks(strings.TrimSpace(string(out)))
+		if err != nil {
+			continue
+		}
+		if key == "DARWIN_USER_CACHE_DIR" {
+			env.DarwinCache = d
+		} else {
+			env.DarwinTemp = d
+		}
+	}
 	return env, nil
 }
 

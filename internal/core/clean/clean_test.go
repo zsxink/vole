@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"vole/internal/core/fsops"
+	"vole/internal/core/leftovers"
 )
 
 // 所有测试都在临时目录里造一个假的家目录；Env 的每一项都指向它或假实现，绝不碰本机真实目录。
@@ -45,10 +46,11 @@ func newFakeEnv(t *testing.T) *fakeEnv {
 		t.Fatal(err)
 	}
 	f.Env = &Env{
-		Home:     home,
-		AppRoots: []string{appRoot},
-		LogDir:   filepath.Join(t.TempDir(), "logs"),
-		Now:      time.Now,
+		Home:          home,
+		LeftoverRoots: &leftovers.Roots{Library: filepath.Join(home, "no-library"), LocalBin: filepath.Join(home, "no-bin"), Receipts: filepath.Join(home, "no-receipts")},
+		AppRoots:      []string{appRoot},
+		LogDir:        filepath.Join(t.TempDir(), "logs"),
+		Now:           time.Now,
 		LookPath: func(name string) (string, error) {
 			if p, ok := f.tools[name]; ok {
 				return p, nil

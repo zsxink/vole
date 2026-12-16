@@ -22,15 +22,19 @@ import (
 
 // fakeBackend 是假的卸载数据源：列表和关联文件是固定的，卸载只记录清单、按 gate 一个一个「完成」，绝不碰磁盘。
 type fakeBackend struct {
-	mu       sync.Mutex
-	apps     []core.App
-	files    map[string][]core.File
-	listErr  error
-	listGate chan struct{}
-	runGate  chan struct{}
-	runs     [][]core.Plan
-	quits    []bool
-	lists    int
+	mu        sync.Mutex
+	apps      []core.App
+	files     map[string][]core.File
+	listErr   error
+	listGate  chan struct{}
+	runGate   chan struct{}
+	runs      [][]core.Plan
+	quits     []bool
+	lists     int
+	leftovers map[string][]core.Leftover
+	excluded  []map[string]bool
+	cleaned   [][]core.Leftover
+	cleanFn   func(items []core.Leftover) []core.LeftoverResult
 }
 
 func (f *fakeBackend) List(ctx context.Context) ([]core.App, error) {
@@ -80,6 +84,28 @@ func (f *fakeBackend) Run(ctx context.Context, plans []core.Plan, quit bool, pro
 		progress(i+1, len(plans), o)
 	}
 	return rep
+}
+
+func (f *fakeBackend) Leftovers(ctx context.Context, app core.App, installed []core.App, excluded map[string]bool) []core.Leftover {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.excluded = append(f.excluded, excluded)
+	return f.leftovers[app.Path]
+}
+
+func (f *fakeBackend) CleanLeftovers(ctx context.Context, items []core.Leftover) []core.LeftoverResult {
+	f.mu.Lock()
+	f.cleaned = append(f.cleaned, items)
+	fn := f.cleanFn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(items)
+	}
+	var out []core.LeftoverResult
+	for _, it := range items {
+		out = append(out, core.LeftoverResult{Item: it, OK: true})
+	}
+	return out
 }
 
 func (f *fakeBackend) TrashDir() string { return "/Users/test/.Trash" }
@@ -584,4 +610,53 @@ func TestConfirmShowsPersonalDataSize(t *testing.T) {
 	h.click("移除")
 	h.want("包括 3 项个人数据（约 79.7 GB）", "重装 app 后找不回")
 	h.click("取消")
+}
+
+func TestLeftoverDialogDefaultsCheckedAndCleans(t *testing.T) {
+	be := fakeData()
+	tm := app("Task Manager TMOG", "1.1.0", 55_100_000, func(a *core.App) { a.Running = true })
+	be.leftovers = map[string][]core.Leftover{
+		tm.Path: {
+			{Path: "/private/var/folders/x/T/com.apple.WebKit.GPU+com.test.tm", Size: 401_000, NeedsAdmin: false, Default: true},
+			{Path: "/Library/Application Support/Microsoft/Rewards", Size: 8_000, NeedsAdmin: true, Default: true},
+		},
+	}
+	h := newHarness(t, be)
+	h.m.OnActivate()
+	h.drain(100 * time.Millisecond)
+	h.click("勾选 Task Manager TMOG")
+	h.drain(100 * time.Millisecond)
+	h.click("移除")
+	h.click("确认退出并移除")
+	h.drain(100 * time.Millisecond)
+	h.want("卸载完成，还有这些残留", "待移除", "需确认",
+		"/private/var/folders/x/T/com.apple.WebKit.GPU+com.test.tm",
+		"/Library/Application Support/Microsoft/Rewards", "需要管理员权限", "跳过")
+	if len(h.m.selectedLeftovers()) != 2 {
+		t.Fatalf("残留应默认全勾：%#v", h.m.selectedLeftovers())
+	}
+	h.click("取消全选") // 第一组（待移除）
+	if len(h.m.selectedLeftovers()) != 1 {
+		t.Fatalf("取消全选应只清掉这一组：%#v", h.m.selectedLeftovers())
+	}
+	h.click("取消全选") // 第二组（需确认）
+	if len(h.m.selectedLeftovers()) != 0 {
+		t.Fatal("取消全选应清掉勾选")
+	}
+	h.click("全选")
+	h.click("全选")
+	if len(h.m.selectedLeftovers()) != 2 {
+		t.Fatal("全选应重新勾上")
+	}
+	h.snapshot("leftover-dialog")
+	total := int64(409_000)
+	h.click("清理 " + kit.HumanSize(total))
+	h.drain(100 * time.Millisecond)
+	if len(be.cleaned) != 1 || len(be.cleaned[0]) != 2 {
+		t.Fatalf("应调用清理 2 项：%#v", be.cleaned)
+	}
+	h.want("已清理 2 项残留")
+	if h.m.leftovers != nil {
+		t.Fatal("清理后弹窗应关闭")
+	}
 }

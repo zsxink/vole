@@ -28,6 +28,10 @@ type Backend interface {
 	Files(ctx context.Context, app core.App, installed []core.App) []core.File
 	// Run 按清单卸载；quit 为 true 时运行中的 app 先退出。ctx 取消后当前这个 app 做完就停。
 	Run(ctx context.Context, plans []core.Plan, quit bool, progress func(done, total int, o core.Outcome)) *core.Report
+	// Leftovers 扫描卸载后剩下的用户级和系统级残留（只读）。
+	Leftovers(ctx context.Context, app core.App, installed []core.App, excluded map[string]bool) []core.Leftover
+	// CleanLeftovers 清理勾选的残留；系统级项会弹一次管理员密码框。
+	CleanLeftovers(ctx context.Context, items []core.Leftover) []core.LeftoverResult
 	TrashDir() string
 	LogDir() string
 }
@@ -52,6 +56,12 @@ func (b coreBackend) Files(ctx context.Context, a core.App, installed []core.App
 func (b coreBackend) Run(ctx context.Context, plans []core.Plan, quit bool, progress func(int, int, core.Outcome)) *core.Report {
 	return core.Run(ctx, b.env, plans, core.RunOptions{Quit: quit, Progress: progress})
 }
+func (b coreBackend) Leftovers(ctx context.Context, a core.App, installed []core.App, excluded map[string]bool) []core.Leftover {
+	return core.Leftovers(ctx, b.env, a, installed, excluded)
+}
+func (b coreBackend) CleanLeftovers(ctx context.Context, items []core.Leftover) []core.LeftoverResult {
+	return core.CleanLeftovers(ctx, b.env, items)
+}
 func (b coreBackend) TrashDir() string { return filepath.Join(b.env.Home, ".Trash") }
 func (b coreBackend) LogDir() string   { return b.env.LogDir }
 
@@ -61,6 +71,12 @@ func (b errBackend) List(context.Context) ([]core.App, error)                { r
 func (b errBackend) Files(context.Context, core.App, []core.App) []core.File { return nil }
 func (b errBackend) Run(context.Context, []core.Plan, bool, func(int, int, core.Outcome)) *core.Report {
 	return &core.Report{}
+}
+func (b errBackend) Leftovers(context.Context, core.App, []core.App, map[string]bool) []core.Leftover {
+	return nil
+}
+func (b errBackend) CleanLeftovers(context.Context, []core.Leftover) []core.LeftoverResult {
+	return nil
 }
 func (b errBackend) TrashDir() string { return "" }
 func (b errBackend) LogDir() string   { return "" }
@@ -117,6 +133,14 @@ type Module struct {
 	runCancel  context.CancelFunc
 	cancelling bool
 	report     *core.Report
+
+	// 卸载完成后的残留清理弹窗
+	leftovers       []core.Leftover
+	leftoverSel     map[string]bool
+	leftoverLoading bool
+	leftoverBusy    bool
+	leftoverCleaned int
+	leftoverFailed  []core.LeftoverResult
 
 	home     string // 家目录，路径里显示成 ~
 	now      func() time.Time
@@ -413,6 +437,98 @@ func (m *Module) onRunEvent(e runEvent) {
 		return
 	}
 	m.report, m.phase, m.runCancel = e.report, phaseDone, nil
+	m.startLeftoverScan()
+}
+
+// startLeftoverScan 卸载完成后重新扫描残留并默认全部勾选，弹窗让用户决定是否清理。
+func (m *Module) startLeftoverScan() {
+	var done []core.App
+	excluded := map[string]bool{}
+	for _, o := range m.report.Outcomes {
+		if o.Status != core.StatusDone {
+			continue
+		}
+		done = append(done, o.App)
+		if fs := m.files[o.App.Path]; fs != nil {
+			for _, f := range fs.files {
+				if f.Kind != core.KindSystem && !fs.sel[f.Path] {
+					excluded[f.Path] = true
+				}
+			}
+		}
+	}
+	if len(done) == 0 {
+		return
+	}
+	m.leftoverSel = map[string]bool{}
+	m.leftovers = nil
+	m.leftoverFailed = nil
+	m.leftoverCleaned = 0
+	m.leftoverLoading = true
+	be := m.be
+	installed := append([]core.App(nil), m.apps...)
+	task.Go(m.tasks, "leftovers", func(ctx context.Context) ([]core.Leftover, error) {
+		var all []core.Leftover
+		for _, a := range done {
+			all = append(all, be.Leftovers(ctx, a, installed, excluded)...)
+		}
+		return all, nil
+	}, func(items []core.Leftover, err error) {
+		m.leftoverLoading = false
+		if err != nil || len(items) == 0 {
+			return
+		}
+		m.leftovers = items
+		for _, it := range items {
+			m.leftoverSel[it.Path] = true // 默认全勾
+		}
+	})
+}
+
+func (m *Module) selectedLeftovers() []core.Leftover {
+	var out []core.Leftover
+	for _, it := range m.leftovers {
+		if m.leftoverSel[it.Path] {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func (m *Module) toggleLeftoverGroup(admin bool) {
+	all := true
+	for _, it := range m.leftovers {
+		if it.NeedsAdmin == admin && !m.leftoverSel[it.Path] {
+			all = false
+		}
+	}
+	for _, it := range m.leftovers {
+		if it.NeedsAdmin == admin {
+			m.leftoverSel[it.Path] = !all
+		}
+	}
+}
+
+func (m *Module) cleanLeftovers() {
+	items := m.selectedLeftovers()
+	if len(items) == 0 || m.leftoverBusy {
+		return
+	}
+	m.leftoverBusy = true
+	be := m.be
+	task.Go(m.tasks, "clean-leftovers", func(ctx context.Context) ([]core.LeftoverResult, error) {
+		return be.CleanLeftovers(ctx, items), nil
+	}, func(res []core.LeftoverResult, err error) {
+		m.leftoverBusy = false
+		m.leftovers, m.leftoverSel = nil, map[string]bool{}
+		for _, r := range res {
+			if r.OK {
+				m.leftoverCleaned++
+				continue
+			}
+			m.leftoverFailed = append(m.leftoverFailed, r)
+		}
+	})
 }
 
 func (m *Module) cancelRun() {
@@ -425,6 +541,8 @@ func (m *Module) cancelRun() {
 // finish 从完成页回到列表，并重读列表（卸掉的 app 不在了）。
 func (m *Module) finish() {
 	m.report, m.plan = nil, nil
+	m.leftovers, m.leftoverSel, m.leftoverFailed, m.leftoverLoading, m.leftoverBusy = nil, nil, nil, false, false
+	m.leftoverCleaned = 0
 	m.clearSelection()
 	m.files = map[string]*filesState{}
 	m.refresh()

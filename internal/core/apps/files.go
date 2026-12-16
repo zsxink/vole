@@ -101,11 +101,7 @@ func (f *finder) add(p string, kind Kind, extra string) {
 		if f.rootDir(p) || independentCLI(p, f.env.Home) || protectedForUninstall(p, f.env.Home) || containerStub(p) {
 			return
 		}
-		under := f.env.Home
-		if f.env.DarwinCache != "" && strings.HasPrefix(p, f.env.DarwinCache+"/") {
-			under = f.env.DarwinCache
-		}
-		if fsops.CheckPath(p, under) != nil {
+		if fsops.CheckPath(p, f.env.deletionRoot(p)) != nil {
 			return
 		}
 	}
@@ -133,8 +129,10 @@ func (f *finder) classify(p string) Kind {
 			return KindCache
 		}
 	}
-	if f.env.DarwinCache != "" && strings.HasPrefix(p, f.env.DarwinCache+"/") {
-		return KindCache
+	for _, root := range []string{f.env.DarwinCache, f.env.DarwinTemp} {
+		if root != "" && strings.HasPrefix(p, root+"/") {
+			return KindCache
+		}
 	}
 	return KindData
 }
@@ -144,7 +142,7 @@ func (f *finder) rootDir(p string) bool {
 	h := f.env.Home
 	switch p {
 	case h, filepath.Join(h, "Library"), filepath.Join(h, ".config"), filepath.Join(h, ".cache"), filepath.Join(h, ".local"),
-		filepath.Join(h, ".local", "share"), f.env.DarwinCache:
+		filepath.Join(h, ".local", "share"), f.env.DarwinCache, f.env.DarwinTemp:
 		return true
 	}
 	return filepath.Dir(p) == filepath.Join(h, "Library") // ~/Library/<任何一级目录> 本身
@@ -277,9 +275,6 @@ func (f *finder) user(family bool) {
 	f.add(lib("Caches", "com.plausiblelabs.crashreporter.data", bid), KindCache, "")
 	f.add(lib("Caches", "com.crashlytics.data", bid), KindCache, "")
 	f.add(lib("WebKit", "com.apple.WebKit.WebContent", bid), KindData, "")
-	if f.env.DarwinCache != "" {
-		f.add(filepath.Join(f.env.DarwinCache, bid), KindCache, "")
-	}
 	// Group Containers、Application Scripts、Containers 下：等于 bid、以 bid. 开头、或以 .bid 结尾（含 TEAMID.bid）（Mole :1658）
 	for _, dir := range []string{"Group Containers", "Application Scripts", "Containers"} {
 		f.matchEntries(lib(dir), func(n string) bool {
@@ -304,6 +299,29 @@ func (f *finder) byBundleID(id string) {
 	} {
 		f.add(p, KindData, "")
 	}
+	for _, root := range []string{f.env.DarwinCache, f.env.DarwinTemp} {
+		if root == "" {
+			continue
+		}
+		f.add(filepath.Join(root, id), KindCache, "")
+		// WebKit 网页进程的临时 / 缓存目录：com.apple.WebKit.<进程>+<bundle id>
+		f.matchEntries(root, func(n string) bool {
+			owner, ok := webkitTempOwner(n)
+			return ok && strings.EqualFold(owner, id)
+		})
+	}
+}
+
+// webkitTempOwner 从 WebKit 网页进程的临时目录名（com.apple.WebKit.GPU+<bundle id>）取出 bundle id。
+func webkitTempOwner(name string) (string, bool) {
+	if !strings.HasPrefix(name, "com.apple.WebKit.") {
+		return "", false
+	}
+	_, owner, ok := strings.Cut(name, "+")
+	if !ok || owner == "" {
+		return "", false
+	}
+	return owner, true
 }
 
 func (f *finder) matchEntries(dir string, match func(string) bool) {
@@ -444,19 +462,28 @@ func (f *finder) crashReports() {
 
 // system 找系统级的（只列出，Vole 不删；Mole 也只展示，batch.sh:2285）。
 func (f *finder) system() {
+	lib, receipts := "/Library", "/private/var/db/receipts"
+	if f.env.LeftoverRoots != nil {
+		if f.env.LeftoverRoots.Library != "" {
+			lib = f.env.LeftoverRoots.Library
+		}
+		if f.env.LeftoverRoots.Receipts != "" {
+			receipts = f.env.LeftoverRoots.Receipts
+		}
+	}
 	bid := f.app.BundleID
 	for _, n := range []string{f.name, bid} {
 		if n == "" || (n == bid && !f.bidOK) {
 			continue
 		}
 		for _, d := range []string{"Application Support", "Caches", "Logs", "Preferences"} {
-			f.add(filepath.Join("/Library", d, n), KindSystem, "")
+			f.add(filepath.Join(lib, d, n), KindSystem, "")
 		}
 	}
 	if !f.bidOK {
 		return
 	}
-	for _, dir := range []string{"/Library/LaunchAgents", "/Library/LaunchDaemons", "/Library/PrivilegedHelperTools", "/private/var/db/receipts"} {
+	for _, dir := range []string{filepath.Join(lib, "LaunchAgents"), filepath.Join(lib, "LaunchDaemons"), filepath.Join(lib, "PrivilegedHelperTools"), receipts} {
 		es, _ := os.ReadDir(dir)
 		for _, e := range es {
 			if strings.HasPrefix(e.Name(), bid+".") || e.Name() == bid {

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"vole/internal/core/leftovers"
 	"vole/internal/i18n"
 )
 
@@ -89,6 +90,8 @@ func Run(ctx context.Context, env *Env, items []Item, opts RunOptions) *RunRepor
 	return rep
 }
 
+func workOf(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
+
 func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[string]map[string]Candidate) Outcome {
 	skip := func(reason string) Outcome { return Outcome{Item: it, Status: StatusSkipped, Reason: reason} }
 	rule, ok := ruleByID(it.RuleID)
@@ -127,6 +130,37 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 	}
 	if !slices.Equal(c.Extra, extraPaths(it.Extra)) {
 		return skip(i18n.T("清理方式和扫描时不一致"))
+	}
+	if c.NeedsAdmin != it.NeedsAdmin || c.LaunchLabel != it.LaunchLabel || c.PackageID != it.PackageID {
+		return skip(i18n.T("清理方式和扫描时不一致"))
+	}
+
+	// 系统级残留走管理员清理：不适用家目录校验，交给 leftovers.Clean 再校验路径。
+	if it.NeedsAdmin {
+		id, _, err := identityOf(it.Path)
+		if err != nil {
+			return skip(i18n.T("已经不存在"))
+		}
+		if id != it.Ident {
+			return skip(i18n.T("扫描后路径被替换成了别的文件或目录"))
+		}
+		if dry {
+			return Outcome{Item: it, Status: StatusWould, Reason: i18n.T("需要管理员权限")}
+		}
+		roots := leftovers.DefaultRoots()
+		if env.LeftoverRoots != nil {
+			roots = *env.LeftoverRoots
+		}
+		lenv := &leftovers.Env{Home: env.Home, Roots: roots, Now: env.Now, RunAdmin: env.RunAdmin}
+		res := leftovers.Clean(workOf(ctx), lenv, []leftovers.Item{{Path: it.Path, Admin: true, LaunchLabel: it.LaunchLabel, PackageID: it.PackageID, Ident: it.Ident}})
+		if len(res) != 1 || !res[0].OK {
+			reason := "清理失败"
+			if len(res) == 1 && res[0].Reason != "" {
+				reason = res[0].Reason
+			}
+			return Outcome{Item: it, Status: StatusFailed, Reason: reason}
+		}
+		return Outcome{Item: it, Status: StatusDone, Reason: i18n.T("已移到废纸篓")}
 	}
 
 	// 2. 路径校验；「删内容、留目录」的根目录不查名字，子项逐个查
@@ -188,7 +222,7 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 	}
 
 	// 当前这一项一旦开始就做完，不响应取消（取消在项与项之间生效）
-	work := context.WithoutCancel(ctx)
+	work := workOf(ctx)
 	switch {
 	case len(it.Command) > 0:
 		return runTool(work, env, rule, it)

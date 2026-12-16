@@ -138,6 +138,10 @@ type Candidate struct {
 	Note    string
 	// Extra：随主路径一起处理的附加路径（如 Claude 会话目录旁边的同名 .jsonl）
 	Extra []string
+	// NeedsAdmin：系统级残留，需要管理员权限才能清理
+	NeedsAdmin  bool
+	LaunchLabel string
+	PackageID   string
 }
 
 // Identity 是扫描时记下的身份（定义在 core/fsops）。
@@ -175,6 +179,10 @@ type Item struct {
 	Ident     Identity
 	Extra     []ExtraPath // 随主路径一起处理的附加路径
 	ModTime   time.Time   // 主路径及附加路径中较新的修改时间
+	// NeedsAdmin：系统级残留，需要管理员权限；LaunchLabel / PackageID 用于清理前停服务、注销包
+	NeedsAdmin  bool
+	LaunchLabel string
+	PackageID   string
 }
 
 // CategoryDef 是一个类别和它的规则。

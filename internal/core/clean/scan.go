@@ -123,7 +123,7 @@ func measure(ctx context.Context, env *Env, r *Rule, c Candidate, blocked block,
 		ID: r.ID + ":" + env.pretty(c.Path), RuleID: r.ID, Category: r.Category, Title: c.Title, Group: r.Group,
 		Path: c.Path, Target: c.Target, Default: r.Default, Disposal: r.Disposal,
 		Command: c.Command, Note: r.Note, Blocked: blocked.reason, Block: blocked.kind, BlockApp: blocked.app, Ident: id,
-		ModTime: info.ModTime(),
+		ModTime: info.ModTime(), NeedsAdmin: c.NeedsAdmin, LaunchLabel: c.LaunchLabel, PackageID: c.PackageID,
 	}
 	if c.Group != "" {
 		item.Group = c.Group
