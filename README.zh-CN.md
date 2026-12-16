@@ -73,7 +73,9 @@ cd vole
 scripts/package.sh
 ```
 
-Vole 依赖的 Mole 源码已经原样放在 `third_party/mole/`（固定的 commit 见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。`scripts/package.sh` 会用它编译出 Mole 的 `analyze` 和 `status` 程序，再构建、签名（ad-hoc）并打包 Vole；Go 依赖照常自动下载。app 和 `.dmg` 输出在 `build/darwin-arm64/`。
+Vole 依赖的 Mole 源码已经原样放在 `third_party/mole/`（固定的 commit 见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。`scripts/package.sh` 会用它编译出 Mole 的 `analyze` 和 `status` 程序，再构建、签名并打包 Vole；Go 依赖照常自动下载。app 和 `.dmg` 输出在 `build/darwin-arm64/`。
+
+默认使用 ad-hoc 签名。如果登录钥匙串里有一张受信任的代码签名证书 `Vole Local Signing`，`scripts/package.sh` 会自动用它签名，重新打包后完全磁盘访问授权仍然保留（可用 `VOLE_SIGN_ID` 指定其他证书，或设成 `-` 强制 ad-hoc）。
 
 如果只想运行开发版，用 `scripts/dev.sh`。
 

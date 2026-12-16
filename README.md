@@ -73,7 +73,9 @@ cd vole
 scripts/package.sh
 ```
 
-The source code of Mole that Vole depends on is included unmodified in `third_party/mole/` (pinned commit, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). `scripts/package.sh` builds Mole's `analyze` and `status` tools from it, then builds, signs (ad hoc), and packages Vole. Go modules are downloaded as usual. The app and the `.dmg` are written to `build/darwin-arm64/`.
+The source code of Mole that Vole depends on is included unmodified in `third_party/mole/` (pinned commit, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). `scripts/package.sh` builds Mole's `analyze` and `status` tools from it, then builds, signs, and packages Vole. Go modules are downloaded as usual. The app and the `.dmg` are written to `build/darwin-arm64/`.
+
+By default the build is ad-hoc signed. If your login keychain has a trusted code signing certificate named `Vole Local Signing`, `scripts/package.sh` signs with it automatically so Full Disk Access survives rebuilds (set `VOLE_SIGN_ID` to use another identity, or `VOLE_SIGN_ID=-` to force ad-hoc).
 
 To run a development build instead, use `scripts/dev.sh`.
 

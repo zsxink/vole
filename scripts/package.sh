@@ -10,6 +10,17 @@ cd "$ROOT"
 MOLE_SRC="$ROOT/third_party/mole"            # Mole 源码（原样复制，见 VOLE_SOURCE.md）
 STAGE="$ROOT/build/stage"           # 构建产物，/build/ 已在 .gitignore 里
 ARCH="${ARCH:-arm64}"
+# 代码签名身份：默认用本机钥匙串里的 "Vole Local Signing" 自签名证书；
+# 找不到时退回 ad-hoc（macOS 的 TCC 授权会绑定 cdhash，更新后需要重新授权完全磁盘访问）。
+# 可用 VOLE_SIGN_ID 指定其他证书名，或设成空 / "-" 强制 ad-hoc。
+SIGN_ID="${VOLE_SIGN_ID-Vole Local Signing}"
+HAVE_SIGN_ID=0
+if [[ -n "$SIGN_ID" && "$SIGN_ID" != "-" ]] && security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"$SIGN_ID\""; then
+    HAVE_SIGN_ID=1
+else
+    echo "未找到代码签名证书「${SIGN_ID:-ad-hoc}」，使用 ad-hoc 签名；更新后需要重新授权完全磁盘访问。" >&2
+    SIGN_ID="-"
+fi
 
 case "$ARCH" in
     arm64)     PLATFORM=darwin/arm64;     GOARCHES=(arm64);       OUTDIR=build/darwin-arm64 ;;
@@ -40,11 +51,15 @@ for cmd in analyze status; do
     else
         cp "$STAGE/$cmd-${GOARCHES[0]}" "$STAGE/$cmd"
     fi
-    codesign --force --sign - --identifier "dev.vole.$cmd" "$STAGE/$cmd"
+    codesign --force --sign "$SIGN_ID" --identifier "dev.vole.$cmd" "$STAGE/$cmd"
 done
 
-# 4. mygo build：按 mygo.json 的 resources 拷进 Contents/Resources，ad-hoc 签 app，出 dmg
-go tool mygo build -platform "$PLATFORM"
+# 4. mygo build：按 mygo.json 的 resources 拷进 Contents/Resources，用同一身份签 app，出 dmg
+if [[ "$HAVE_SIGN_ID" == 1 ]]; then
+    go tool mygo build -platform "$PLATFORM" -sign "$SIGN_ID"
+else
+    go tool mygo build -platform "$PLATFORM"
+fi
 
 # 5. 校验
 APP="$OUTDIR/Vole.app"
