@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -276,6 +277,166 @@ func TestClaudeOldVersions(t *testing.T) {
 	wantRunning := map[string]bool{"2.1.345": true, "2.1.347": true}
 	if len(gotRunning) != len(wantRunning) || !gotRunning["2.1.345"] || !gotRunning["2.1.347"] {
 		t.Errorf("runningClaudeVersions = %v，want %v", gotRunning, wantRunning)
+	}
+}
+
+func TestAIToolCacheRules(t *testing.T) {
+	f := newFakeEnv(t)
+	f.file(t, ".claude/cache/changelog.md", 1024)
+	f.file(t, ".codex/.tmp/plugins/a", 1024)
+	f.file(t, ".codex/.tmp/plugins.sha", 1024)
+	f.file(t, ".codex/.tmp/x.lock", 1024)
+	f.file(t, "Library/Application Support/Codex/component_crx_cache/a", 1024)
+	f.file(t, "Library/Application Support/Codex/WasmTtsEngine/b", 1024)
+	f.file(t, "Library/Application Support/Codex/GraphiteDawnCache/c", 1024)
+	f.file(t, "Library/Application Support/Codex/Default/secret", 1024)
+	f.file(t, ".cache/magpie/x", 1024)
+	f.file(t, "Library/Caches/magpie/y", 1024)
+	f.file(t, "Library/Caches/com.yetone.magpie/z", 1024)
+	f.file(t, "Library/Caches/Codex/Default/Cache/x", 1024)
+
+	res := scanAITools(t, f)
+
+	// Claude Code 缓存：Contents、默认勾选、永久删除。
+	claude := itemsByRule(res, "ai.claude.cache")
+	if len(claude) != 1 {
+		t.Fatalf("ai.claude.cache 应列 1 项，实际 %d：%+v", len(claude), claude)
+	}
+	it := claude[0]
+	if it.ID != "ai.claude.cache:~/.claude/cache" {
+		t.Errorf("ID = %q", it.ID)
+	}
+	if it.Target != Contents || !it.Default || it.Disposal != Permanent {
+		t.Errorf("Target/Default/Disposal = %v/%v/%v", it.Target, it.Default, it.Disposal)
+	}
+	if it.Title != "Claude Code 缓存" || it.Note != "下次打开时会重新生成。" {
+		t.Errorf("Title/Note = %q/%q", it.Title, it.Note)
+	}
+
+	// Codex 临时文件：只列 plugins 目录，排除 *.lock 和 plugins.sha；Target 为 Whole。
+	tmp := itemsByRule(res, "ai.codex.tmp")
+	if len(tmp) != 1 {
+		t.Fatalf("ai.codex.tmp 应只列 1 项，实际 %d：%+v", len(tmp), tmp)
+	}
+	if tmp[0].ID != "ai.codex.tmp:~/.codex/.tmp/plugins" {
+		t.Errorf("ID = %q", tmp[0].ID)
+	}
+	if tmp[0].Target != Whole {
+		t.Errorf("Target = %v，want Whole", tmp[0].Target)
+	}
+	if tmp[0].Note != "Codex 的临时文件；需要时会重新生成。" {
+		t.Errorf("Note = %q", tmp[0].Note)
+	}
+	for _, it := range res.Items() {
+		if strings.Contains(it.ID, "plugins.sha") || strings.Contains(it.ID, "x.lock") {
+			t.Errorf("不应列出被排除的临时文件：%s", it.ID)
+		}
+	}
+
+	// Codex Application Support 下的三个缓存叶子目录各列 1 项，Target 为 Contents。
+	for _, c := range []struct {
+		rule, id, title string
+	}{
+		{"ai.codex.components", "ai.codex.components:~/Library/Application Support/Codex/component_crx_cache", "Codex 组件缓存"},
+		{"ai.codex.tts", "ai.codex.tts:~/Library/Application Support/Codex/WasmTtsEngine", "Codex TTS Engine"},
+		{"ai.codex.graphite", "ai.codex.graphite:~/Library/Application Support/Codex/GraphiteDawnCache", "Codex Graphite Dawn Cache"},
+	} {
+		items := itemsByRule(res, c.rule)
+		if len(items) != 1 {
+			t.Fatalf("%s 应列 1 项，实际 %d：%+v", c.rule, len(items), items)
+		}
+		if items[0].ID != c.id {
+			t.Errorf("%s 的 ID = %q", c.rule, items[0].ID)
+		}
+		if items[0].Target != Contents || !items[0].Default || items[0].Disposal != Permanent {
+			t.Errorf("%s 的 Target/Default/Disposal = %v/%v/%v", c.rule, items[0].Target, items[0].Default, items[0].Disposal)
+		}
+		if items[0].Title != c.title || items[0].Note != "下次打开时会重新生成。" {
+			t.Errorf("%s 的 Title/Note = %q/%q", c.rule, items[0].Title, items[0].Note)
+		}
+	}
+
+	// Codex 的其他数据（Default/）不出现在任何项里。
+	defaultRoot := filepath.Join(f.Home, "Library", "Application Support", "Codex", "Default")
+	for _, it := range res.Items() {
+		if strings.Contains(it.ID, "Application Support/Codex/Default") || strings.HasPrefix(it.Path, defaultRoot) {
+			t.Errorf("Application Support/Codex/Default 不应被列出：%s", it.ID)
+		}
+	}
+
+	// Magpie 三个缓存路径各 1 项。
+	magpie := itemsByRule(res, "ai.magpie.cache")
+	if len(magpie) != 3 {
+		t.Fatalf("ai.magpie.cache 应列 3 项，实际 %d：%+v", len(magpie), magpie)
+	}
+	for _, wantID := range []string{
+		"ai.magpie.cache:~/.cache/magpie",
+		"ai.magpie.cache:~/Library/Caches/magpie",
+		"ai.magpie.cache:~/Library/Caches/com.yetone.magpie",
+	} {
+		it, ok := find(res, wantID)
+		if !ok {
+			t.Errorf("缺少 %s", wantID)
+			continue
+		}
+		if it.Target != Contents || !it.Default || it.Disposal != Permanent {
+			t.Errorf("%s 的 Target/Default/Disposal = %v/%v/%v", wantID, it.Target, it.Default, it.Disposal)
+		}
+		if it.Note != "下次打开时会重新生成。" {
+			t.Errorf("%s 的 Note = %q", wantID, it.Note)
+		}
+	}
+
+	// 现有规则也被扫到。
+	if _, ok := find(res, "ai.codex:~/Library/Caches/Codex/Default/Cache"); !ok {
+		t.Fatal("应扫到现有 ai.codex 缓存项")
+	}
+
+	// Codex 在运行时，三条 Codex 缓存项被挡住；清掉后恢复可选。
+	f.procs.Names["Codex"] = true
+	res = scanAITools(t, f)
+	for _, ruleID := range []string{"ai.codex.components", "ai.codex.tts", "ai.codex.graphite"} {
+		items := itemsByRule(res, ruleID)
+		if len(items) != 1 {
+			t.Fatalf("%s 应列 1 项，实际 %d", ruleID, len(items))
+		}
+		if items[0].Block != BlockRunning || items[0].BlockApp != "Codex" {
+			t.Errorf("%s 应被 Codex 挡住：Block=%v BlockApp=%q", ruleID, items[0].Block, items[0].BlockApp)
+		}
+	}
+	delete(f.procs.Names, "Codex")
+	res = scanAITools(t, f)
+	for _, ruleID := range []string{"ai.codex.components", "ai.codex.tts", "ai.codex.graphite"} {
+		items := itemsByRule(res, ruleID)
+		if len(items) != 1 {
+			t.Fatalf("%s 应列 1 项，实际 %d", ruleID, len(items))
+		}
+		if items[0].Block != BlockNone || items[0].Blocked != "" {
+			t.Errorf("%s 清掉守卫后应可选：Block=%v Blocked=%q", ruleID, items[0].Block, items[0].Blocked)
+		}
+	}
+
+	// Magpie 在运行时按进程名挡住前两项，再加 bundle id 时第三项也挡住；清空后全部恢复可选。
+	f.procs.Names["magpie"] = true
+	res = scanAITools(t, f)
+	for _, id := range []string{"ai.magpie.cache:~/.cache/magpie", "ai.magpie.cache:~/Library/Caches/magpie"} {
+		it := mustFind(t, res, id)
+		if it.Block != BlockRunning {
+			t.Errorf("%s 应被 magpie 挡住：Block=%v", id, it.Block)
+		}
+	}
+	f.procs.BundleIDs["com.yetone.magpie"] = "/Applications/Magpie.app"
+	res = scanAITools(t, f)
+	if it := mustFind(t, res, "ai.magpie.cache:~/Library/Caches/com.yetone.magpie"); it.Block != BlockRunning {
+		t.Errorf("com.yetone.magpie 应被挡住：Block=%v", it.Block)
+	}
+	delete(f.procs.Names, "magpie")
+	delete(f.procs.BundleIDs, "com.yetone.magpie")
+	res = scanAITools(t, f)
+	for _, it := range itemsByRule(res, "ai.magpie.cache") {
+		if it.Block != BlockNone || it.Blocked != "" {
+			t.Errorf("%s 清空守卫后应可选：Block=%v Blocked=%q", it.ID, it.Block, it.Blocked)
+		}
 	}
 }
 

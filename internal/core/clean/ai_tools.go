@@ -15,13 +15,42 @@ import (
 	"vole/internal/i18n"
 )
 
+// codexGuard 是 Codex 桌面版相关进程：它们在运行时跳过 Codex 缓存清理。
+var codexGuard = []string{"Codex", "ChatGPT", "Codex (Renderer)", "Codex (Service)"}
+
 // aiToolRules 是独立「AI 工具清理与维护」页的规则：现有 aiRules() + 后续任务在末尾追加的新规则。
 func aiToolRules() []Rule {
 	r := aiRules()
-	return append(r, Rule{
-		ID: "ai.claude.versions", Title: i18n.T("Claude Code 旧版本"), Disposal: ToTrash, Default: true, Target: Whole,
-		Custom: claudeOldVersions, Note: i18n.T("Claude Code 的旧版本，当前使用的版本会保留。"),
-	})
+	return append(r,
+		Rule{
+			ID: "ai.claude.versions", Title: i18n.T("Claude Code 旧版本"), Disposal: ToTrash, Default: true, Target: Whole,
+			Custom: claudeOldVersions, Note: i18n.T("Claude Code 的旧版本，当前使用的版本会保留。"),
+		},
+		Rule{
+			ID: "ai.claude.cache", Title: i18n.T("Claude Code 缓存"), Paths: []string{"~/.claude/cache"}, Default: true,
+			Note: i18n.T("下次打开时会重新生成。"),
+		},
+		Rule{
+			ID: "ai.codex.tmp", Title: i18n.T("Codex Temp"), Paths: []string{"~/.codex/.tmp/*"}, Target: Whole, Default: true,
+			Exclude: []string{"*.lock", "plugins.sha"}, Note: i18n.T("Codex 的临时文件；需要时会重新生成。"),
+		},
+		Rule{
+			ID: "ai.codex.components", Title: i18n.T("Codex 组件缓存"), Paths: []string{"~/Library/Application Support/Codex/component_crx_cache"},
+			Guard: codexGuard, Default: true, Note: i18n.T("下次打开时会重新生成。"),
+		},
+		Rule{
+			ID: "ai.codex.tts", Title: i18n.T("Codex TTS Engine"), Paths: []string{"~/Library/Application Support/Codex/WasmTtsEngine"},
+			Guard: codexGuard, Default: true, Note: i18n.T("下次打开时会重新生成。"),
+		},
+		Rule{
+			ID: "ai.codex.graphite", Title: i18n.T("Codex Graphite Dawn Cache"), Paths: []string{"~/Library/Application Support/Codex/GraphiteDawnCache"},
+			Guard: codexGuard, Default: true, Note: i18n.T("下次打开时会重新生成。"),
+		},
+		Rule{
+			ID: "ai.magpie.cache", Title: i18n.T("Magpie Cache"), Paths: []string{"~/.cache/magpie", "~/Library/Caches/magpie", "~/Library/Caches/com.yetone.magpie"},
+			BundleGuard: true, Default: true, Note: i18n.T("下次打开时会重新生成。"),
+		},
+	)
 }
 
 // AIToolRules 按规则顺序返回 AI 页面的规则（界面按它聚合）。
