@@ -44,6 +44,7 @@ type Outcome struct {
 	Moved    int      // 移到废纸篓的项数（含 app 本体）
 	Size     int64    // 移走的大小（扫描时的大小；空间要清空废纸篓后才释放）
 	Failures []string // 没移走的关联文件和原因
+	NeedsFDA bool     // 有内容因为缺少完全磁盘访问没移走（界面给「去设置」入口）
 }
 
 // RunOptions 控制一次卸载。
@@ -209,6 +210,9 @@ func runOne(ctx context.Context, env *Env, p Plan, opts RunOptions, log *fsops.O
 	// 6. 勾选的关联文件
 	for _, f := range keep {
 		if err := fsops.MoveToTrash(ctx, env.trashEnv(), f.Path); err != nil {
+			if errors.Is(err, fsops.ErrFullDiskAccess) {
+				o.NeedsFDA = true
+			}
 			o.Failures = append(o.Failures, prettyPath(env, f.Path)+i18n.T("：")+err.Error())
 			log.Line(env.Now(), action, "失败", f.Size/1024, app.BundleID, f.Path, err.Error())
 			continue

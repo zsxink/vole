@@ -35,6 +35,7 @@ type fakeBackend struct {
 	excluded  []map[string]bool
 	cleaned   [][]core.Leftover
 	cleanFn   func(items []core.Leftover) []core.LeftoverResult
+	runFn     func(ctx context.Context, plans []core.Plan, quit bool, progress func(int, int, core.Outcome)) *core.Report
 }
 
 func (f *fakeBackend) List(ctx context.Context) ([]core.App, error) {
@@ -58,6 +59,11 @@ func (f *fakeBackend) Files(ctx context.Context, a core.App, installed []core.Ap
 
 func (f *fakeBackend) Run(ctx context.Context, plans []core.Plan, quit bool, progress func(int, int, core.Outcome)) *core.Report {
 	f.mu.Lock()
+	if f.runFn != nil {
+		fn := f.runFn
+		f.mu.Unlock()
+		return fn(ctx, plans, quit, progress)
+	}
 	f.runs = append(f.runs, plans)
 	f.quits = append(f.quits, quit)
 	f.mu.Unlock()
@@ -153,12 +159,13 @@ func fakeData() *fakeBackend {
 }
 
 type harness struct {
-	t      *testing.T
-	m      *Module
-	be     *fakeBackend
-	tt     *ui.Tester
-	main   chan func()
-	opened []string
+	t        *testing.T
+	m        *Module
+	be       *fakeBackend
+	tt       *ui.Tester
+	main     chan func()
+	opened   []string
+	settings int
 }
 
 type host struct{ r *task.Runner }
@@ -658,5 +665,56 @@ func TestLeftoverDialogDefaultsCheckedAndCleans(t *testing.T) {
 	h.want("已清理 2 项残留")
 	if h.m.leftovers != nil {
 		t.Fatal("清理后弹窗应关闭")
+	}
+}
+
+func TestLeftoverCleanFailureOffersFullDiskAccessSettings(t *testing.T) {
+	be := fakeData()
+	tm := app("Task Manager TMOG", "1.1.0", 55_100_000, func(a *core.App) { a.Running = true })
+	be.leftovers = map[string][]core.Leftover{
+		tm.Path: {{Path: "/Users/test/Library/Containers/com.test.tm", Size: 401_000, Default: true}},
+	}
+	be.cleanFn = func(items []core.Leftover) []core.LeftoverResult {
+		return []core.LeftoverResult{{Item: items[0], Reason: "需要完全磁盘访问", NeedsFDA: true}}
+	}
+	h := newHarness(t, be)
+	h.m.openSettings = func() { h.settings++ }
+	h.m.OnActivate()
+	h.drain(100 * time.Millisecond)
+	h.click("勾选 Task Manager TMOG")
+	h.drain(100 * time.Millisecond)
+	h.click("移除")
+	h.click("确认退出并移除")
+	h.drain(100 * time.Millisecond)
+	h.click("清理 " + kit.HumanSize(401_000))
+	h.drain(100 * time.Millisecond)
+	h.want("1 项残留没有清理", "需要完全磁盘访问才能移走受保护的数据容器。", "去设置")
+	h.click("去设置")
+	if h.settings != 1 {
+		t.Fatalf("点「去设置」应打开完全磁盘访问设置，实际 %d 次", h.settings)
+	}
+}
+
+func TestUninstallFailureOffersFullDiskAccessSettings(t *testing.T) {
+	be := fakeData()
+	be.runFn = func(_ context.Context, plans []core.Plan, _ bool, progress func(int, int, core.Outcome)) *core.Report {
+		o := core.Outcome{App: plans[0].App, Status: core.StatusDone, Moved: 1, Size: plans[0].App.Size,
+			Failures: []string{"~/Library/Containers/com.test.tm：需要完全磁盘访问"}, NeedsFDA: true}
+		progress(1, len(plans), o)
+		return &core.Report{Outcomes: []core.Outcome{o}}
+	}
+	h := newHarness(t, be)
+	h.m.openSettings = func() { h.settings++ }
+	h.m.OnActivate()
+	h.drain(100 * time.Millisecond)
+	h.click("勾选 Task Manager TMOG")
+	h.drain(100 * time.Millisecond)
+	h.click("移除")
+	h.click("确认退出并移除")
+	h.drain(100 * time.Millisecond)
+	h.want("1 个 App 没有完全移除", "需要完全磁盘访问才能移走受保护的数据容器。", "去设置")
+	h.click("去设置")
+	if h.settings != 1 {
+		t.Fatalf("点「去设置」应打开完全磁盘访问设置，实际 %d 次", h.settings)
 	}
 }

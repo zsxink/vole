@@ -711,5 +711,7 @@ var en = map[string]string{
 	"跳过清理残留":     "Skip leftover cleanup",
 	"正在清理…":      "Cleaning…",
 	"切换全选":       "Toggle all",
-	"系统级项清理时会弹一次管理员密码框；部分项会停止后台服务并注销安装包记录。": "System-level items will ask for an administrator password once; some will stop background services and unregister package receipts.",
+	"系统级项清理时会弹一次管理员密码框；部分项会停止后台服务并注销安装包记录。":                              "System-level items will ask for an administrator password once; some will stop background services and unregister package receipts.",
+	"这个目录受 macOS 保护，需要完全磁盘访问才能移走。到「系统设置 › 隐私与安全性 › 完全磁盘访问」里打开 Vole 后重试。": "This folder is protected by macOS; Full Disk Access is required to move it. Turn on Vole in System Settings › Privacy & Security › Full Disk Access, then try again.",
+	"需要完全磁盘访问才能移走受保护的数据容器。":                                              "Full Disk Access is required to move protected app data containers.",
 }

@@ -730,3 +730,23 @@ func TestLeftoversAfterUninstall(t *testing.T) {
 		t.Fatal("用户级残留应移到废纸篓")
 	}
 }
+
+func TestCleanLeftoversReportsFullDiskAccess(t *testing.T) {
+	f := newFake(t)
+	containers := filepath.Join(f.Home, "Library", "Containers")
+	target := filepath.Join(containers, "com.test.app")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(containers, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(containers, 0o700) })
+	res := CleanLeftovers(context.Background(), f.Env, []Leftover{{Path: target, Size: 10, Default: true}})
+	if len(res) != 1 || res[0].OK || !res[0].NeedsFDA {
+		t.Fatalf("应标记需要完全磁盘访问：%+v", res)
+	}
+	if !strings.Contains(res[0].Reason, "完全磁盘访问") {
+		t.Fatalf("原因应提示完全磁盘访问：%q", res[0].Reason)
+	}
+}

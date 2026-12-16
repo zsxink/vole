@@ -142,11 +142,12 @@ type Module struct {
 	leftoverCleaned int
 	leftoverFailed  []core.LeftoverResult
 
-	home     string // 家目录，路径里显示成 ~
-	now      func() time.Time
-	reveal   func(path string)
-	openPath func(path string)
-	fileIcon func(path string) ([]byte, error)
+	home         string // 家目录，路径里显示成 ~
+	now          func() time.Time
+	reveal       func(path string)
+	openPath     func(path string)
+	openSettings func() // 打开「完全磁盘访问」设置
+	fileIcon     func(path string) ([]byte, error)
 }
 
 var (
@@ -162,6 +163,9 @@ func New(be Backend) *Module {
 		now:      time.Now,
 		reveal:   mygo.Shell.ShowItemInFolder,
 		openPath: func(p string) { _ = mygo.Shell.OpenPath(p) },
+		openSettings: func() {
+			_ = mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+		},
 		fileIcon: func(p string) ([]byte, error) { return mygo.Shell.FileIcon(p, 64) },
 	}
 }

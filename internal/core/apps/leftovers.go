@@ -4,6 +4,7 @@ package apps
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,9 +28,10 @@ type Leftover struct {
 
 // LeftoverResult is the outcome of cleaning one leftover item.
 type LeftoverResult struct {
-	Item   Leftover
-	OK     bool
-	Reason string
+	Item     Leftover
+	OK       bool
+	Reason   string
+	NeedsFDA bool
 }
 
 // Leftovers rescans what an uninstalled app left behind. excluded holds user-level paths the user
@@ -121,7 +123,7 @@ func CleanLeftovers(ctx context.Context, env *Env, items []Leftover) []LeftoverR
 			continue
 		}
 		if err := fsops.MoveToTrash(ctx, env.trashEnv(), it.Path); err != nil {
-			out[i] = LeftoverResult{Item: it, Reason: err.Error()}
+			out[i] = LeftoverResult{Item: it, Reason: err.Error(), NeedsFDA: errors.Is(err, fsops.ErrFullDiskAccess)}
 			continue
 		}
 		out[i] = LeftoverResult{Item: it, OK: true}

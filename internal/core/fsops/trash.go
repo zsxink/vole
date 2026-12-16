@@ -28,15 +28,25 @@ type TrashEnv struct {
 	Finder bool             // 允许用 Finder 兜底
 }
 
+// ErrFullDiskAccess 是受 TCC 保护的用户数据容器没有权限移走。macOS 的「数据容器」只能靠完全磁盘访问搬动，
+// 交给 Finder 兜底也只会被拒绝并弹权限框、等到超时，所以直接给可操作的提示。
+var ErrFullDiskAccess = errors.New(i18n.T("这个目录受 macOS 保护，需要完全磁盘访问才能移走。到「系统设置 › 隐私与安全性 › 完全磁盘访问」里打开 Vole 后重试。"))
+
 // MoveToTrash 把路径移到废纸篓（用户内容用这个，删错了能找回）。调用方先校验路径；
 // 同一磁盘上用 renameatx_np(RENAME_EXCL) 改名进废纸篓，绝不覆盖废纸篓里的同名项；不行再用 Finder 兜底。
 func MoveToTrash(ctx context.Context, env TrashEnv, p string) error {
-	if err := moveToTrashViaFilesystem(env, p); err == nil {
+	return moveToTrash(ctx, env, p, MoveToTrashViaFinder)
+}
+
+func moveToTrash(ctx context.Context, env TrashEnv, p string, finder func(context.Context, string) error) error {
+	err := moveToTrashViaFilesystem(env, p)
+	if err == nil {
 		return nil
-	} else if !env.Finder {
+	}
+	if errors.Is(err, ErrFullDiskAccess) || !env.Finder {
 		return err
 	}
-	return MoveToTrashViaFinder(ctx, p)
+	return finder(ctx, p)
 }
 
 func moveToTrashViaFilesystem(env TrashEnv, absPath string) error {
@@ -59,10 +69,28 @@ func moveToTrashViaFilesystem(env TrashEnv, absPath string) error {
 			return nil
 		}
 		if err != syscall.EEXIST {
+			if protectedDataPath(env.Home, absPath) && (errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)) {
+				return ErrFullDiskAccess
+			}
 			return fmt.Errorf(i18n.T("移到废纸篓失败：%w"), err)
 		}
 	}
 	return errors.New(i18n.T("废纸篓里找不到不重名的名字"))
+}
+
+// protectedDataPath 报告路径是不是用户的数据容器（~/Library/Containers、~/Library/Group Containers）。
+// 这些目录里的 app 数据受 TCC 保护，没有完全磁盘访问时连 Finder 也移不走。
+func protectedDataPath(home, p string) bool {
+	if home == "" {
+		return false
+	}
+	home, p = filepath.Clean(home), filepath.Clean(p)
+	for _, rel := range []string{"Library/Containers", "Library/Group Containers"} {
+		if strings.HasPrefix(p, filepath.Join(home, rel)+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // trashDirectoryForPath：和家目录同一个卷就用 ~/.Trash，否则用卷上的 .Trashes/<uid>。

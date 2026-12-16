@@ -18,6 +18,7 @@ var (
 	red    = ui.Hex("#f0716a") // 勾选框、取消选择（参照 Mole 软件 tab 的红）
 	orange = ui.Hex("#f0a04b") // 很久没用、Intel、个人数据、大文件
 	green  = ui.Hex("#34d399") // 活跃中
+	blue   = ui.Hex("#4b9dff") // 设置链接
 	white  = ui.Hex("#ffffff")
 	ink    = ui.Hex("#111111")
 
@@ -617,6 +618,12 @@ func (m *Module) doneView(c *ui.Context, t kit.Theme) {
 			} else if m.leftoverCleaned > 0 && len(m.leftovers) == 0 && !m.leftoverLoading {
 				ui.Text(c, fmt.Sprintf(i18n.T("已清理 %d 项残留"), m.leftoverCleaned)).FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
 			}
+			if m.needsFDA() {
+				ui.Row(c.Key("fda-hint")).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, i18n.T("需要完全磁盘访问才能移走受保护的数据容器。")).FontSize(kit.TextSecondary).TextColor(orange).SingleLine()
+					m.settingsLink(c, i18n.T("去设置"))
+				})
+			}
 			ui.Row(c).Gap(10).Margin(14, 0, 0, 0).Children(func() {
 				kit.PillButton(c.Key("trash"), t, i18n.T("打开废纸篓"), false).OnClick(func() { m.openPath(m.be.TrashDir()) })
 				kit.PillButton(c.Key("log"), t, i18n.T("查看日志"), false).OnClick(func() { m.openPath(m.be.LogDir()) })
@@ -746,6 +753,33 @@ func (m *Module) leftoverDialog(c *ui.Context, t kit.Theme) {
 			})
 		})
 	})
+}
+
+// needsFDA：完成页里有没有因为缺少完全磁盘访问没移走的项。
+func (m *Module) needsFDA() bool {
+	if m.report != nil {
+		for _, o := range m.report.Outcomes {
+			if o.NeedsFDA {
+				return true
+			}
+		}
+	}
+	for _, r := range m.leftoverFailed {
+		if r.NeedsFDA {
+			return true
+		}
+	}
+	return false
+}
+
+// settingsLink 是打开「完全磁盘访问」设置的文字链接。
+func (m *Module) settingsLink(c *ui.Context, label string) {
+	b := ui.ButtonBase(c.Key("fda")).Label(label).TextColor(blue).FontSize(kit.TextSecondary).Shrink(0)
+	if b.Hovered() {
+		b.TextColor(white)
+	}
+	b.Children(func() { ui.Text(c, label).SingleLine() })
+	b.OnClick(m.openSettings)
 }
 
 func selNeedsAdmin(items []core.Leftover) bool {
