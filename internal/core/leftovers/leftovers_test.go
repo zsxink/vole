@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,47 @@ func TestSharedUpdaterKeptWhenOtherClientExists(t *testing.T) {
 		if strings.Contains(it.Path, "Sunfish") {
 			t.Fatalf("shared Sunfish should be kept: %s", it.Path)
 		}
+	}
+}
+
+func TestValidPathAllowsDefaultReceipts(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("receipts 路径只在 macOS 上存在")
+	}
+	base := t.TempDir()
+	if real, err := filepath.EvalSymlinks(base); err == nil {
+		base = real
+	}
+	env := &Env{Home: base, Roots: DefaultRoots()}
+	p := "/private/var/db/receipts/com.vole.nonexistent.test.plist"
+	if !validPath(env, p) {
+		t.Fatalf("validPath(%q) = false，应放行 receipts 目录里的文件", p)
+	}
+	for _, bad := range []string{
+		"/private/var/db/receipts",
+		"/private/var/db/receipts/sub/com.example.plist",
+		"/private/var/db/com.example.plist",
+		"/private/var/db",
+	} {
+		if validPath(env, bad) {
+			t.Fatalf("validPath(%q) = true，不应放行", bad)
+		}
+	}
+}
+
+func TestCleanDefaultReceiptsNotInvalidPath(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("receipts 路径只在 macOS 上存在")
+	}
+	base := t.TempDir()
+	if real, err := filepath.EvalSymlinks(base); err == nil {
+		base = real
+	}
+	env := &Env{Home: base, Roots: DefaultRoots(), Now: func() time.Time { return time.Unix(1000, 0) }}
+	p := "/private/var/db/receipts/com.vole.nonexistent.test.plist"
+	res := Clean(context.Background(), env, []Item{{Path: p, Admin: true, PackageID: "com.vole.nonexistent.test"}})
+	if len(res) != 1 || !res[0].OK {
+		t.Fatalf("results = %#v，默认 receipts 路径不应被判 invalid path", res)
 	}
 }
 

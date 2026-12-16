@@ -183,16 +183,16 @@ func validPath(env *Env, p string) bool {
 	if p == "" || !filepath.IsAbs(p) || p != filepath.Clean(p) || strings.ContainsAny(p, "\x00\r\n") {
 		return false
 	}
-	if fsops.CriticalPath(p, env.Home) {
+	under := func(root string) bool {
+		return root != "" && strings.HasPrefix(p, filepath.Clean(root)+"/")
+	}
+	// receipts 在 /private/var/db 下，CriticalPath 会把它当关键路径拦掉；但 receipts 是明确要清理的
+	// 系统残留（配合 pkgutil --forget），只放行 receipts 目录的直接子项，/private/var/db 其余路径仍受保护。
+	inReceipts := under(env.Roots.Receipts) && filepath.Dir(p) == filepath.Clean(env.Roots.Receipts)
+	if !inReceipts && fsops.CriticalPath(p, env.Home) {
 		return false
 	}
-	ok := false
-	for _, root := range []string{env.Roots.Library, env.Roots.LocalBin, env.Roots.Receipts} {
-		if root != "" && strings.HasPrefix(p, filepath.Clean(root)+"/") {
-			ok = true
-		}
-	}
-	if !ok {
+	if !under(env.Roots.Library) && !under(env.Roots.LocalBin) && !under(env.Roots.Receipts) {
 		return false
 	}
 	parent := filepath.Dir(p)
