@@ -3,6 +3,7 @@
 package clean
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -97,4 +98,265 @@ func TestAIScanCancel(t *testing.T) {
 	if h.m.phase != phaseHome || h.m.aiRes != nil || h.m.scanErr != nil {
 		t.Fatalf("取消 AI 扫描应回到首屏：phase=%v res=%v err=%v", h.m.phase, h.m.aiRes, h.m.scanErr)
 	}
+}
+
+const (
+	aiHistA = "ai.history.claude:~/.claude/projects/-Users-test-Project-a/11111111-2222-3333-4444-555555555555.jsonl"
+	aiHistB = "ai.history.claude:~/.claude/projects/-Users-test-Project-a/22222222-2222-3333-4444-555555555555.jsonl"
+	aiHistC = "ai.history.claude:~/.claude/projects/-Users-test-Project-b/33333333-3333-3333-3333-333333333333.jsonl"
+	aiHistX = "ai.history.codex:~/.codex/archived_sessions/rollout-2026-10-03T08-05-00-019f0000-0000-7000-8000-000000000001.jsonl.zst"
+)
+
+func TestAIResultsView(t *testing.T) {
+	be := &fakeBackend{res: fakeResult(), aiRes: aiResult()}
+	h := newHarness(t, be)
+	enterAI(h)
+	h.want(
+		"AI 工具清理与维护",
+		"可清理 2.49 GB · 旧版本、缓存和临时文件、对话历史、Worktree",
+		"关闭 ChatGPT、magpie 后可再清理 197 MB · 2 项",
+		"缓存与旧版本",
+		"2.41 GB",
+		"缓存可重新生成，旧版本已不再使用",
+		"旧版本",
+		"已选 2/2",
+		"2.40 GB",
+		"Claude Code 的旧版本，当前使用的是 2.1.347",
+		"Claude Code 旧版本 2.1.337",
+		"~/.local/share/claude/versions/2.1.337",
+		"1.40 GB",
+		"Claude Code 旧版本 2.1.345",
+		"1.00 GB",
+		"缓存和临时文件",
+		"已选 3/5",
+		"13.5 MB",
+		"对话历史",
+		"65.0 MB",
+		"旧会话移到废纸篓，需要时可以找回",
+		"30 天前",
+		"60 天前",
+		"90 天前",
+		"需确认",
+		"已选 0/2",
+		"15.0 MB",
+		"11月6日 10:00",
+		"Worktree",
+		"8.00 MB",
+		"fix-login",
+		"有未提交的改动",
+		"—",
+		"已选 5 项",
+		"清理 · 2.41 GB",
+	)
+	h.click("展开 缓存和临时文件")
+	h.want(
+		"Codex 网页缓存",
+		"~/Library/Caches/Codex/Default/Cache",
+		"10.0 MB",
+		"Codex Temp",
+		"共 2 项，位于 ~/.codex/.tmp",
+		"3.50 MB",
+		"Codex 组件缓存",
+		"使用中",
+		"57.0 MB",
+		"Magpie Cache",
+		"140 MB",
+	)
+	h.click("勾选 Codex 组件缓存") // 被挡住，禁用
+	if len(h.m.aiSelected()) != 5 {
+		t.Fatalf("点被挡住的缓存行不应改变勾选：%d", len(h.m.aiSelected()))
+	}
+	h.click("勾选 Codex Temp") // 原来已选：整行取消
+	if len(h.m.aiSelected()) != 3 {
+		t.Fatalf("取消 Codex Temp 后应剩旧版本 2 项 + ai.codex：%d", len(h.m.aiSelected()))
+	}
+	if !h.m.aiSel["ai.claude.versions:~/.local/share/claude/versions/2.1.337"] ||
+		!h.m.aiSel["ai.claude.versions:~/.local/share/claude/versions/2.1.345"] ||
+		!h.m.aiSel["ai.codex:~/Library/Caches/Codex/Default/Cache"] {
+		t.Fatal("取消 Codex Temp 后旧版本和 ai.codex 应仍选中")
+	}
+}
+
+func TestAIQuickSelectChips(t *testing.T) {
+	be := &fakeBackend{res: fakeResult(), aiRes: aiResult()}
+	h := newHarness(t, be)
+	enterAI(h)
+	h.click("清空")
+	h.want("已选 0 项", "清理 · 0 B")
+
+	h.click("30 天前")
+	if h.m.aiChip != 30 {
+		t.Fatalf("aiChip = %d，want 30", h.m.aiChip)
+	}
+	for _, id := range []string{aiHistA, aiHistC, aiHistX} {
+		if !h.m.aiSel[id] {
+			t.Fatalf("30 天前应选中 %s", id)
+		}
+	}
+	if h.m.aiSel[aiHistB] {
+		t.Fatal("30 天前不应选中 10 天前的会话")
+	}
+	if len(h.m.aiSelected()) != 3 {
+		t.Fatalf("30 天前应选 3 项：%d", len(h.m.aiSelected()))
+	}
+	h.want("已选 3 项", "移到废纸篓 · 60.0 MB")
+
+	h.click("60 天前")
+	if h.m.aiChip != 60 {
+		t.Fatalf("aiChip = %d，want 60", h.m.aiChip)
+	}
+	if h.m.aiSel[aiHistA] || h.m.aiSel[aiHistB] || !h.m.aiSel[aiHistC] || !h.m.aiSel[aiHistX] {
+		t.Fatal("60 天前应只选 100 天前与 70 天前的会话")
+	}
+	if len(h.m.aiSelected()) != 2 {
+		t.Fatalf("60 天前应选 2 项：%d", len(h.m.aiSelected()))
+	}
+	h.want("已选 2 项", "移到废纸篓 · 50.0 MB")
+
+	h.click("60 天前") // 再点一次取消
+	if h.m.aiChip != 0 || len(h.m.aiSelected()) != 0 {
+		t.Fatalf("再点 60 天前应取消：chip=%d sel=%d", h.m.aiChip, len(h.m.aiSelected()))
+	}
+	h.want("已选 0 项", "清理 · 0 B")
+
+	h.click("30 天前")
+	h.click("勾选 11月6日 10:00")
+	if h.m.aiChip != 0 {
+		t.Fatalf("手动改勾选应清掉 chip：%d", h.m.aiChip)
+	}
+	if h.m.aiSel[aiHistA] || !h.m.aiSel[aiHistC] || !h.m.aiSel[aiHistX] {
+		t.Fatal("手动取消 11月6日 后其余历史项应仍选中")
+	}
+	if len(h.m.aiSelected()) != 2 {
+		t.Fatalf("应选 2 项：%d", len(h.m.aiSelected()))
+	}
+	h.want("移到废纸篓 · 50.0 MB")
+
+	h.click("推荐")
+	if h.m.aiChip != 0 {
+		t.Fatalf("推荐应清掉 chip：%d", h.m.aiChip)
+	}
+	if len(h.m.aiSelected()) != 5 {
+		t.Fatalf("推荐应选 5 项（旧版本 2 + 缓存 3）：%d", len(h.m.aiSelected()))
+	}
+	for _, id := range []string{
+		"ai.claude.versions:~/.local/share/claude/versions/2.1.337",
+		"ai.claude.versions:~/.local/share/claude/versions/2.1.345",
+		"ai.codex:~/Library/Caches/Codex/Default/Cache",
+		"ai.codex.tmp:~/.codex/.tmp/plugins",
+		"ai.codex.tmp:~/.codex/.tmp/tmp-1",
+	} {
+		if !h.m.aiSel[id] {
+			t.Fatalf("推荐应选中 %s", id)
+		}
+	}
+	h.click("30 天前")
+	if !h.m.aiSel["ai.claude.versions:~/.local/share/claude/versions/2.1.337"] {
+		t.Fatal("时间筛选不应改动旧版本的勾选")
+	}
+	if len(h.m.aiSelected()) != 8 {
+		t.Fatalf("推荐 + 30 天前应选 8 项：%d", len(h.m.aiSelected()))
+	}
+}
+
+func TestHistoryOlderThan(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.Local)
+	it := core.Item{}
+	for _, days := range []int{30, 60, 90} {
+		it.ModTime = now.Add(-time.Duration(days) * 24 * time.Hour)
+		if historyOlderThan(it, days, now) {
+			t.Fatalf("刚好 %d 天不应算更早", days)
+		}
+		it.ModTime = now.Add(-time.Duration(days)*24*time.Hour - time.Second)
+		if !historyOlderThan(it, days, now) {
+			t.Fatalf("超过 %d 天 1 秒应算更早", days)
+		}
+		it.ModTime = now.Add(-time.Duration(days)*24*time.Hour + time.Second)
+		if historyOlderThan(it, days, now) {
+			t.Fatalf("不到 %d 天不应算更早", days)
+		}
+	}
+}
+
+func TestAISelectionControls(t *testing.T) {
+	be := &fakeBackend{res: fakeResult(), aiRes: aiResult()}
+	h := newHarness(t, be)
+	enterAI(h)
+	if len(h.m.aiSelected()) != 5 {
+		t.Fatalf("默认应选 5 项：%d", len(h.m.aiSelected()))
+	}
+	for _, id := range []string{
+		"ai.claude.versions:~/.local/share/claude/versions/2.1.337",
+		"ai.claude.versions:~/.local/share/claude/versions/2.1.345",
+		"ai.codex:~/Library/Caches/Codex/Default/Cache",
+		"ai.codex.tmp:~/.codex/.tmp/plugins",
+		"ai.codex.tmp:~/.codex/.tmp/tmp-1",
+	} {
+		if !h.m.aiSel[id] {
+			t.Fatalf("默认应选中 %s", id)
+		}
+	}
+	for _, it := range h.m.aiItems() {
+		if strings.HasPrefix(it.RuleID, "ai.history.") || it.RuleID == "ai.worktrees" {
+			if h.m.aiSel[it.ID] {
+				t.Fatalf("历史 / Worktree 默认不选：%s", it.ID)
+			}
+		}
+	}
+	h.want("已选 5 项")
+
+	h.click("全选")
+	if len(h.m.aiSelected()) != 10 {
+		t.Fatalf("全选应选 10 项：%d", len(h.m.aiSelected()))
+	}
+	for _, id := range []string{
+		"ai.codex.components:~/Library/Application Support/Codex/component_crx_cache",
+		"ai.magpie.cache:~/.cache/magpie",
+		"ai.worktrees:~/Project/tools/vole/.worktrees/wip",
+	} {
+		if h.m.aiSel[id] {
+			t.Fatalf("被挡住的项不应选中：%s", id)
+		}
+	}
+	h.want("已选 10 项")
+
+	h.click("清空")
+	if len(h.m.aiSelected()) != 0 {
+		t.Fatalf("清空后应 0 项：%d", len(h.m.aiSelected()))
+	}
+	h.click("清理 · 0 B")
+	if h.m.confirm {
+		t.Fatal("没选时不应弹确认框")
+	}
+
+	h.click("展开 缓存和临时文件")
+	h.click("勾选 Codex 组件缓存") // 禁用
+	if len(h.m.aiSelected()) != 0 {
+		t.Fatalf("禁用勾选框不应改变选择：%d", len(h.m.aiSelected()))
+	}
+	h.click("勾选 缓存和临时文件")
+	if len(h.m.aiSelected()) != 3 {
+		t.Fatalf("勾选缓存组应选 3 项：%d", len(h.m.aiSelected()))
+	}
+	h.want("清理 · 13.5 MB")
+	h.click("勾选 缓存和临时文件")
+	if len(h.m.aiSelected()) != 0 {
+		t.Fatalf("再点缓存组应全不选：%d", len(h.m.aiSelected()))
+	}
+
+	h.click("勾选 Codex Temp")
+	if len(h.m.aiSelected()) != 2 {
+		t.Fatalf("勾选 Codex Temp 应选 2 项：%d", len(h.m.aiSelected()))
+	}
+	h.want("清理 · 3.50 MB")
+	h.click("勾选 Codex Temp")
+	if len(h.m.aiSelected()) != 0 {
+		t.Fatalf("再点 Codex Temp 应全不选：%d", len(h.m.aiSelected()))
+	}
+
+	h.click("勾选 fix-login")
+	if len(h.m.aiSelected()) != 1 {
+		t.Fatalf("勾选 fix-login 应选 1 项：%d", len(h.m.aiSelected()))
+	}
+	h.want("清理 · 8.00 MB")
 }
