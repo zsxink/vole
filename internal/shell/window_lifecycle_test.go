@@ -15,7 +15,22 @@ func TestPostWithoutWindowRunsOnMainThread(t *testing.T) {
 	ran := false
 	s.post(func() { ran = true })
 	if calls != 1 || !ran {
-		t.Fatalf("没有主窗口时应交给 mainThread 执行：calls=%d ran=%v", calls, ran)
+		t.Fatalf("没有派发目标时应交给 mainThread 执行：calls=%d ran=%v", calls, ran)
+	}
+}
+
+func TestPostUsesDispatcherWithoutBlocking(t *testing.T) {
+	var queued []func()
+	s := &Shell{mainThread: func(func()) { t.Fatal("有派发目标时不应走 mainThread") }}
+	s.setDispatch(func(fn func()) { queued = append(queued, fn) })
+	ran := false
+	s.post(func() { ran = true }) // 不应同步执行，也不应阻塞
+	if len(queued) != 1 || ran {
+		t.Fatalf("应异步交给派发目标：queued=%d ran=%v", len(queued), ran)
+	}
+	queued[0]()
+	if !ran {
+		t.Fatal("派发目标执行后应运行排队的函数")
 	}
 }
 

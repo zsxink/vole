@@ -32,7 +32,7 @@
 
 - mygo 支持 `Window.Destroy()`（`window.go:720`），销毁时 `detachContent` 会释放 GPU 渲染器（`ui/window.go:662`）；之后可再 `NewWindow`。
 - 窗口位置/大小要靠 `WindowOptions.StateKey` 跨重建保持（`window_state.go:116`），否则每次都回到居中。
-- `task.Runner` 的 post 必须把函数排到主线程，且不能阻塞后台 goroutine；窗口不存在时借菜单栏面板（`fly.Update`）异步派发。不能用 `mygo.RunOnMain`：它会等主线程执行，退出时 `Runner.Close` 正在等这个 goroutine，两边互锁。
+- `task.Runner` 的 post 必须把函数排到主线程，且不能阻塞后台 goroutine；派发目标随窗口切换，永不落在会等待主线程的调用上。
 - `mygo.NewWindow` 可在应用 ready 后随时调用；不能早于 `WhenReady`。
 - i18n 测试要求源码中每条中文字面量有英文、韩文译文。
 
@@ -47,7 +47,7 @@
 ### 外壳：`internal/shell/shell.go`
 
 - `Shell.win` 允许为 nil；新增 `ensureWindow()`：`win == nil || win.IsDestroyed()` 时用 `StateKey: "vole-main"` 重建，注册 `OnClose` / `OnClosed`，返回窗口。窗口选项与现在一致（1200×780、最小 900×600、隐藏标题栏等）。
-- `Shell.post(fn)`：窗口存活时走 `win.Update(fn)`；窗口销毁后走菜单栏面板的 `fly.Update(fn)`（同样是异步主线程队列）。实测发现用 `mygo.RunOnMain` 会在「关窗后点面板里的退出」时死锁：RunOnMain 等主线程，`Runner.Close` 等这个后台 goroutine。`newShell` 收到的 post 统一转发到这里，保证提醒任务不依赖窗口。
+- `Shell.post(fn)` 交给一个可切换的派发目标（互斥锁保护）：主窗口建好/重建后指向它的 `Update`（顺带重画）；窗口销毁后指向菜单栏面板的 `Update`；没有面板时沿用已销毁窗口的 `Update`（只是把函数排到主线程，不碰原生窗口）。只有启动瞬间还没有任何窗口时才用 `mygo.RunOnMain`，那时主线程不在等 Runner。绝不能在有后台任务运行的阶段调用 `RunOnMain`：它会等主线程，退出时 `Runner.Close` 正在等这个 goroutine，两边互锁（实测「关窗后点面板里的退出」挂起过）。
 - `Run` 启动：
   - `atLogin`（`WasOpenedAtLogin` 且 `MenuBar != nil`）：不建窗，`SetActivationPolicy(Accessory)`，当前模块 `OnDeactivate()`。
   - 其余情况：建窗、`Show`、`Invalidate`（与现在一致）。

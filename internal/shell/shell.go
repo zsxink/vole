@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -80,8 +81,14 @@ type Shell struct {
 	noMenuBar bool // 菜单栏图标没建成，退回「关窗即退出」
 	quitting  bool // 正在退出（OnBeforeQuit 之后），关窗时不再做隐藏处理
 
-	// mainThread 把后台结果排到主线程；有主窗口时优先用窗口的 Update（默认 mygo.RunOnMain，测试可替换）。
+	// mainThread 把后台结果排到主线程；只有在还没有任何窗口时才用（默认 mygo.RunOnMain，测试可替换）。
 	mainThread func(func())
+
+	// dispatch 把后台结果异步排到主线程并触发重画。它指向当前主窗口的 Update；
+	// 窗口销毁后换成菜单栏面板的（没有面板就沿用它——Update 对已销毁窗口只是排队，不碰原生窗口）。
+	// 后台 goroutine 会读，主线程会换，所以用锁保护。
+	dispMu   sync.Mutex
+	dispatch func(func())
 
 	settings     Settings
 	settingsOpen bool
@@ -157,8 +164,9 @@ func Run(opts Options) error {
 			mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 		} else {
 			s.visible = true
-			s.win = s.ensureWindow()
-			s.win.Invalidate()
+			if win := s.ensureWindow(); win != nil {
+				win.Invalidate()
+			}
 		}
 		if opts.MenuBar == nil {
 			return
@@ -233,6 +241,7 @@ func (s *Shell) startMenuBar() error {
 	s.runners = append(s.runners, r)
 	panel.Init(r)
 	s.fly = fly
+	s.useDispatchIfEmpty(fly.Update) // 开机自启时没有主窗口，后台结果借面板排到主线程
 	fly.OnShow(panel.Show)
 	fly.OnHide(panel.Hide)
 	// 点面板外面、按 Esc 时系统会关面板：改成隐藏，下次点图标还用同一个
@@ -265,18 +274,33 @@ func (s *Shell) showPanel() {
 	s.fly.Show()
 }
 
-// post 把后台结果排到主线程：主窗口在就随窗口刷新，窗口已销毁时借菜单栏面板的 Update 异步派发
-// （RunOnMain 会阻塞调用方，退出时 Runner.Close 正等这个后台 goroutine，会互相卡死）。
+// post 把后台结果异步排到主线程：交给当前主窗口（顺带重画）；窗口关了就交给菜单栏面板。
+// 绝不能阻塞调用它的后台 goroutine：退出时 Runner.Close 正在主线程等这些 goroutine，阻塞会互锁。
 func (s *Shell) post(fn func()) {
-	if w := s.win; w != nil && !w.IsDestroyed() {
-		w.Update(fn)
+	s.dispMu.Lock()
+	d := s.dispatch
+	s.dispMu.Unlock()
+	if d != nil {
+		d(fn)
 		return
 	}
-	if f := s.fly; f != nil && !f.IsDestroyed() {
-		f.Update(fn)
-		return
+	s.mainThread(fn) // 还没有任何窗口（启动瞬间；此时主线程不在等 Runner）
+}
+
+// setDispatch 换后台结果的派发目标（窗口的 Update 不会阻塞，销毁后调用也安全）。
+func (s *Shell) setDispatch(fn func(func())) {
+	s.dispMu.Lock()
+	s.dispatch = fn
+	s.dispMu.Unlock()
+}
+
+// useDispatchIfEmpty 只在还没有派发目标时设置（启动时先建好的是哪个窗口就用哪个）。
+func (s *Shell) useDispatchIfEmpty(fn func(func())) {
+	s.dispMu.Lock()
+	if s.dispatch == nil {
+		s.dispatch = fn
 	}
-	s.mainThread(fn)
+	s.dispMu.Unlock()
 }
 
 // markHidden 记录主窗口已关闭：当前模块停掉只在可见时才跑的东西，设置面板一并关掉。
@@ -315,16 +339,23 @@ func (s *Shell) ensureWindow() *mygo.Window {
 			s.markHidden()
 			mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 		})
-		win.OnClosed(func() { s.win = nil })
 	}
+	win.OnClosed(func() {
+		s.win = nil
+		if s.fly != nil {
+			s.setDispatch(s.fly.Update)
+		}
+		// 没有面板时沿用这个已销毁窗口的 Update：它只把函数排到主线程，不碰原生窗口。
+	})
 	s.win = win
+	s.setDispatch(win.Update) // 新窗口在，后台结果随它重画
 	return win
 }
 
 // ShowMain 显示主窗口（关了就重新建出来，恢复 Dock 图标），tab 非空时切过去。面板会先收起。
 func (s *Shell) ShowMain(tab string) {
-	if !mygo.App.IsReady() {
-		return // 测试里没有原生窗口，只画界面
+	if s.quitting || !mygo.App.IsReady() {
+		return // 退出中不再建窗；测试里没有原生窗口，只画界面
 	}
 	if s.fly != nil && s.fly.IsVisible() {
 		s.fly.Hide()
@@ -351,7 +382,7 @@ func (s *Shell) ShowMain(tab string) {
 
 // OpenSettings 打开设置面板：主窗口关了就重新建出来（面板画在主窗口里）。
 func (s *Shell) OpenSettings() {
-	if s.settings == nil {
+	if s.settings == nil || s.quitting {
 		return
 	}
 	s.ShowMain("")
