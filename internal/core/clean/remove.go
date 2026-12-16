@@ -55,7 +55,8 @@ type RunReport struct {
 //  1. 用同一条规则重新选一遍候选，这一项必须仍在其中（路径、删除方式、工具命令都一致）——仍符合规则；
 //  2. 重新校验路径（家目录内、非关键路径、上级目录不是 symlink、不在保护名单和白名单）；
 //  3. 比对 dev/inode 和文件类型，和扫描时不一致就跳过（路径被替换了）；
-//  4. 重新取进程快照，相关 app 在运行或判断不了就跳过。
+//  4. 重新取进程快照，相关 app 在运行或判断不了就跳过；
+//  5. 项的附加路径（Extra）也会重新校验路径并比对 dev/inode，随主路径一起删除或移到废纸篓。
 //
 // ctx 取消后，当前这一项做完就停，剩下的标为「已取消」；已删的无法回滚。单项出错只记下原因，继续下一项。
 func Run(ctx context.Context, env *Env, items []Item, opts RunOptions) *RunReport {
@@ -230,7 +231,7 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 		// 先移附加路径再移主路径：MoveToTrash 会重新校验路径，Claude 同名目录的例外要求旁边的 .jsonl 还在
 		for _, ex := range it.Extra {
 			if err := MoveToTrash(work, env, ex.Path); err != nil {
-				return Outcome{Item: it, Status: StatusFailed, Reason: err.Error()}
+				return Outcome{Item: it, Status: StatusFailed, Reason: reasonOf(err)}
 			}
 		}
 		if err := MoveToTrash(work, env, it.Path); err != nil {

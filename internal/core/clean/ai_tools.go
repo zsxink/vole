@@ -27,7 +27,7 @@ var codexGuard = []string{"Codex", "ChatGPT", "Codex (Renderer)", "Codex (Servic
 // aiToolRules 是独立「AI 工具清理与维护」页的规则：现有 aiRules() + 后续任务在末尾追加的新规则。
 func aiToolRules() []Rule {
 	r := aiRules()
-	return append(r,
+	return inCategory(CatAI, append(r,
 		Rule{
 			ID: "ai.claude.versions", Title: i18n.T("Claude Code 旧版本"), Disposal: ToTrash, Default: true, Target: Whole,
 			Custom: claudeOldVersions, Note: i18n.T("Claude Code 的旧版本，当前使用的版本会保留。"),
@@ -68,7 +68,7 @@ func aiToolRules() []Rule {
 			ID: "ai.worktrees", Title: i18n.T("Worktree"), Custom: worktreeCandidates, PreDelete: noOpenFiles,
 			Note: i18n.T("只移除干净的工作树，分支会保留。"),
 		},
-	)
+	))
 }
 
 // AIToolRules 按规则顺序返回 AI 页面的规则（界面按它聚合）。
@@ -589,6 +589,9 @@ func worktreeCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
 			continue
 		}
 		if validatePath(wt.path, env, true) != nil {
+			continue
+		}
+		if validatePath(wt.repo, env, false) != nil {
 			continue
 		}
 		blocked, kind := worktreeBlocked(ctx, env, git, wt)

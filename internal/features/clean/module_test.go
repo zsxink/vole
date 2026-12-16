@@ -27,6 +27,7 @@ type fakeBackend struct {
 	scanGate   chan struct{}
 	aiRes      *core.ScanResult
 	aiScanGate chan struct{}
+	aiErr      error // 非 nil 时 ScanAITools 返回失败
 	runGate    chan struct{}
 	runs       [][]core.Item
 	runCtxs    []context.Context
@@ -58,6 +59,9 @@ func (f *fakeBackend) ScanAITools(ctx context.Context, progress func(string, boo
 		}
 	}
 	progress("AI 工具清理与维护", true)
+	if f.aiErr != nil {
+		return nil, f.aiErr
+	}
 	if f.aiRes != nil {
 		return f.aiRes, nil
 	}

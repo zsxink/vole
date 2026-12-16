@@ -237,7 +237,12 @@ func (m *Module) onAIScanEvent(e scanEvent) {
 		return
 	}
 	if e.result == nil {
-		m.phase, m.scanErr = m.aiReturn, e.err
+		m.phase = m.aiReturn
+		if m.phase == phaseHome {
+			m.scanErr = e.err
+		} else {
+			m.scanErr = nil
+		}
 		return
 	}
 	m.aiRes = e.result
@@ -265,7 +270,7 @@ func (m *Module) closeAI() {
 
 // closeResults 关掉结果页回首屏（结果丢弃，下次重新扫描）。
 func (m *Module) closeResults() {
-	m.phase, m.res, m.confirm = phaseHome, nil, false
+	m.phase, m.res, m.confirm, m.scanErr = phaseHome, nil, false, nil
 	m.refreshLast()
 }
 

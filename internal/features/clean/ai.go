@@ -43,6 +43,13 @@ type aiCacheRow struct {
 	selectable bool
 }
 
+func (r aiCacheRow) selectableItems() []core.Item {
+	if !r.selectable {
+		return nil
+	}
+	return r.items
+}
+
 func (g aiGroup) allItems() []core.Item {
 	if len(g.rows) > 0 {
 		var out []core.Item
@@ -58,9 +65,7 @@ func (g aiGroup) selectableItems() []core.Item {
 	if len(g.rows) > 0 {
 		var out []core.Item
 		for _, r := range g.rows {
-			if r.selectable {
-				out = append(out, r.items...)
-			}
+			out = append(out, r.selectableItems()...)
 		}
 		return out
 	}
@@ -221,11 +226,26 @@ func (m *Module) aiItems() []core.Item {
 	return m.aiRes.Items()
 }
 
+// aiSelectableIDs 返回 AI 页当前可勾选的项 ID 集合：由 aiSections() 的分组推导，
+// 缓存行里只要有一项被挡住，整行（含其中未挡住的项）都不可勾选，与行级禁用的展示一致。
+func (m *Module) aiSelectableIDs() map[string]bool {
+	ids := make(map[string]bool)
+	for _, s := range m.aiSections() {
+		for _, g := range s.groups {
+			for _, it := range g.selectableItems() {
+				ids[it.ID] = true
+			}
+		}
+	}
+	return ids
+}
+
 // aiSelected 是 AI 页勾选的项（按扫描结果顺序）。
 func (m *Module) aiSelected() []core.Item {
+	ids := m.aiSelectableIDs()
 	var out []core.Item
 	for _, it := range m.aiItems() {
-		if selectable(it) && m.aiSel[it.ID] {
+		if ids[it.ID] && m.aiSel[it.ID] {
 			out = append(out, it)
 		}
 	}
@@ -236,8 +256,9 @@ func (m *Module) aiSelected() []core.Item {
 func (m *Module) aiRecommend() {
 	m.aiChip = 0
 	m.aiSel = map[string]bool{}
+	ids := m.aiSelectableIDs()
 	for _, it := range m.aiItems() {
-		if selectable(it) && it.Default {
+		if ids[it.ID] && it.Default {
 			m.aiSel[it.ID] = true
 		}
 	}
@@ -245,8 +266,9 @@ func (m *Module) aiRecommend() {
 
 func (m *Module) aiSelectAll() {
 	m.aiChip = 0
+	ids := m.aiSelectableIDs()
 	for _, it := range m.aiItems() {
-		if selectable(it) {
+		if ids[it.ID] {
 			m.aiSel[it.ID] = true
 		}
 	}
@@ -286,16 +308,24 @@ func anyHistory(items []core.Item) bool {
 	return false
 }
 
-// aiToggleItems：一组项全选了就全部取消，否则全部选上（被挡住的不动）。
+// aiToggleItems：一组项全选了就全部取消，否则全部选上（被挡住或所在缓存行被挡住的不动）。
 func (m *Module) aiToggleItems(items []core.Item) {
 	if anyHistory(items) {
 		m.aiChip = 0
 	}
-	all := aiItemsState(m.aiSel, items) == kit.Checked
+	ids := m.aiSelectableIDs()
+	var eligible []core.Item
 	for _, it := range items {
-		if selectable(it) {
-			m.aiSel[it.ID] = !all
+		if ids[it.ID] {
+			eligible = append(eligible, it)
 		}
+	}
+	if len(eligible) == 0 {
+		return
+	}
+	all := aiItemsState(m.aiSel, eligible) == kit.Checked
+	for _, it := range eligible {
+		m.aiSel[it.ID] = !all
 	}
 }
 
@@ -303,7 +333,7 @@ func (m *Module) aiToggleItem(it core.Item) {
 	if strings.HasPrefix(it.RuleID, "ai.history.") {
 		m.aiChip = 0
 	}
-	if selectable(it) {
+	if m.aiSelectableIDs()[it.ID] {
 		m.aiSel[it.ID] = !m.aiSel[it.ID]
 	}
 }
@@ -327,10 +357,11 @@ func historyOlderThan(it core.Item, days int, now time.Time) bool {
 // applyAIChip 按时间快捷勾选历史项；再点同一个 chip 取消。
 func (m *Module) applyAIChip(days int) {
 	hist := m.aiHistoryItems()
+	ids := m.aiSelectableIDs()
 	if m.aiChip == days {
 		m.aiChip = 0
 		for _, it := range hist {
-			if selectable(it) {
+			if ids[it.ID] {
 				delete(m.aiSel, it.ID)
 			}
 		}
@@ -339,7 +370,7 @@ func (m *Module) applyAIChip(days int) {
 	m.aiChip = days
 	now := time.Now()
 	for _, it := range hist {
-		if !selectable(it) {
+		if !ids[it.ID] {
 			continue
 		}
 		if historyOlderThan(it, days, now) {
@@ -690,8 +721,8 @@ func (m *Module) aiGroupRow(c *ui.Context, t kit.Theme, g aiGroup) {
 			})
 			all := g.allItems()
 			picked := 0
-			for _, it := range all {
-				if selectable(it) && m.aiSel[it.ID] {
+			for _, it := range items {
+				if m.aiSel[it.ID] {
 					picked++
 				}
 			}
@@ -758,7 +789,7 @@ func (m *Module) aiItemRow(c *ui.Context, t kit.Theme, it core.Item) {
 func (m *Module) aiCacheRowView(c *ui.Context, t kit.Theme, row aiCacheRow) {
 	r := ui.Row(c.Key("row-"+row.rule.ID)).FillWidth().Height(44).Padding(0, 12).Gap(12)
 	r.Children(func() {
-		kit.Check(c.Key("check"), t, i18n.T("勾选 ")+row.title, aiItemsState(m.aiSel, row.items), blue, !row.selectable).
+		kit.Check(c.Key("check"), t, i18n.T("勾选 ")+row.title, aiItemsState(m.aiSel, row.selectableItems()), blue, !row.selectable).
 			OnClick(func() { m.aiToggleItems(row.items) })
 		ui.Text(c, row.title).FontSize(kit.TextBody).SingleLine().Ellipsis("…")
 		if row.blocked != "" {

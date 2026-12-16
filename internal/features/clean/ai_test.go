@@ -3,6 +3,7 @@
 package clean
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -362,6 +363,109 @@ func TestHistoryOlderThan(t *testing.T) {
 		it.ModTime = now.Add(-time.Duration(days)*24*time.Hour + time.Second)
 		if historyOlderThan(it, days, now) {
 			t.Fatalf("不到 %d 天不应算更早", days)
+		}
+	}
+}
+
+func TestAIMixedCacheRowSelection(t *testing.T) {
+	const (
+		tmpOK    = "ai.codex.tmp:~/.codex/.tmp/ok"
+		tmpBusy  = "ai.codex.tmp:~/.codex/.tmp/busy"
+		lmStudio = "ai.others:~/Library/Caches/com.lmstudio.lmstudio"
+		filo     = "ai.others:~/Library/Caches/com.filo.client"
+	)
+	items := []core.Item{
+		item(core.CatAI, tmpOK, "ok", 1_000, true, ""),
+		item(core.CatAI, tmpBusy, "busy", 2_000, true, "ChatGPT 正在运行"),
+		item(core.CatAI, lmStudio, "LM Studio", 3_000, true, ""),
+		item(core.CatAI, filo, "Filo", 4_000, true, ""),
+	}
+	be := &fakeBackend{res: fakeResult(), aiRes: &core.ScanResult{Categories: []core.CategoryResult{{
+		ID: core.CatAI, Title: "AI 工具清理与维护", Items: items,
+	}}}}
+	h := newHarness(t, be)
+	enterAI(h)
+
+	wantSel := lmStudio + "," + filo
+	if got := ids(h.m.aiSelected()); got != wantSel {
+		t.Fatalf("混合缓存行被挡住时，整行（含未挡住项）都不应默认勾选：%s", got)
+	}
+	h.want("已选 2 项", "已选 2/4", "清理 · 7.00 KB", "7.00 KB")
+
+	h.click("展开 缓存和临时文件")
+	h.want("Codex Temp", "使用中", "AI app 缓存")
+	h.click("勾选 Codex Temp") // 整行被挡住，禁用
+	if got := ids(h.m.aiSelected()); got != wantSel {
+		t.Fatalf("点被挡住的混合缓存行不应改变勾选：%s", got)
+	}
+
+	// 即使直接调用勾选方法，整行被挡住时也不能选中其中未挡住的项。
+	var codexItems []core.Item
+	for _, it := range h.m.aiItems() {
+		if it.RuleID == "ai.codex.tmp" {
+			codexItems = append(codexItems, it)
+		}
+	}
+	if len(codexItems) != 2 {
+		t.Fatalf("应有 2 个 ai.codex.tmp 项：%+v", codexItems)
+	}
+	h.m.aiToggleItems(codexItems)
+	h.m.aiToggleItem(codexItems[0])
+	if h.m.aiSel[tmpOK] || h.m.aiSel[tmpBusy] {
+		t.Fatal("整行被挡住时不应勾选其中任何一项")
+	}
+
+	// 残留的旧勾选也不应计入已选和分组计数。
+	h.m.aiSel[tmpOK] = true
+	if got := ids(h.m.aiSelected()); got != wantSel {
+		t.Fatalf("aiSelected 不应包含被挡住行里的项：%s", got)
+	}
+	h.tt.Frame()
+	h.want("已选 2 项", "已选 2/4")
+	delete(h.m.aiSel, tmpOK)
+
+	h.click("全选")
+	if got := ids(h.m.aiSelected()); got != wantSel {
+		t.Fatalf("全选不应选中被挡住行里的项：%s", got)
+	}
+	h.want("已选 2 项")
+
+	// 全部可选的混合行照常整行勾选/取消。
+	h.click("勾选 AI app 缓存")
+	if len(h.m.aiSelected()) != 0 {
+		t.Fatalf("取消全可选的缓存行后应 0 项：%d", len(h.m.aiSelected()))
+	}
+	h.want("已选 0 项", "已选 0/4")
+	h.click("勾选 AI app 缓存")
+	if got := ids(h.m.aiSelected()); got != wantSel {
+		t.Fatalf("全可选的缓存行应整行选中：%s", got)
+	}
+	h.want("已选 2 项", "已选 2/4")
+}
+
+func TestAIScanErrorFromResultsDoesNotLeakToHome(t *testing.T) {
+	be := &fakeBackend{res: fakeResult(), aiErr: errors.New("ai scan failed")}
+	h := newHarness(t, be)
+	h.click("扫描")
+	h.drain(100 * time.Millisecond)
+	h.click("清空")
+	h.click("展开 AI 工具")
+	h.click("清理与维护 ›")
+	h.drain(100 * time.Millisecond)
+	if h.m.phase != phaseResults || h.m.aiReturn != phaseResults {
+		t.Fatalf("AI 扫描失败应回到结果页：phase=%v return=%v err=%v", h.m.phase, h.m.aiReturn, h.m.scanErr)
+	}
+	if h.m.scanErr != nil {
+		t.Fatalf("回到结果页不应留下隐藏的扫描错误：%v", h.m.scanErr)
+	}
+	h.click("关闭，回到首屏")
+	if h.m.phase != phaseHome {
+		t.Fatalf("关闭结果页应回到首屏：phase=%v", h.m.phase)
+	}
+	h.tt.Frame()
+	for _, s := range h.tt.Texts() {
+		if strings.Contains(s, "扫描失败") {
+			t.Fatalf("首屏不应显示过期的扫描失败：%q", s)
 		}
 	}
 }

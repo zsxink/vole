@@ -60,7 +60,7 @@ func TestAIToolFramework(t *testing.T) {
 		}
 	}
 
-	// AIToolRules() 的前 len(aiRules()) 个 ID 与 aiRules() 逐一相同。
+	// AIToolRules() 的前 len(aiRules()) 个 ID 与 aiRules() 逐一相同；所有规则都属于 CatAI。
 	all := AIToolRules()
 	base := aiRules()
 	if len(all) < len(base) {
@@ -71,16 +71,34 @@ func TestAIToolFramework(t *testing.T) {
 			t.Fatalf("AIToolRules()[%d] = %s，应为 %s", i, all[i].ID, base[i].ID)
 		}
 	}
+	for _, r := range all {
+		if r.Category != CatAI {
+			t.Errorf("AIToolRules() 规则 %s 的 Category = %q，want %q", r.ID, r.Category, CatAI)
+		}
+	}
 
-	// ScanAITools 只扫 CatAI 一个类别，能扫到现有 aiRules() 的项。
+	// ScanAITools 只扫 CatAI 一个类别，能扫到现有 aiRules() 和新规则的项，且项的 Category 都是 CatAI。
 	f := newFakeEnv(t)
 	f.file(t, "Library/Caches/Codex/Default/Cache/a", 1024)
+	f.file(t, ".claude/cache/changelog.md", 1024)
 	res := scanAITools(t, f)
 	if len(res.Categories) != 1 || res.Categories[0].ID != CatAI {
 		t.Fatalf("应只返回 CatAI 一个类别：%+v", res.Categories)
 	}
 	if _, ok := find(res, "ai.codex:~/Library/Caches/Codex/Default/Cache"); !ok {
 		t.Fatal("应扫到 ai.codex 缓存项")
+	}
+	sawNewRule := false
+	for _, it := range res.Items() {
+		if it.Category != CatAI {
+			t.Errorf("扫描项 %s 的 Category = %q，want %q", it.ID, it.Category, CatAI)
+		}
+		if it.RuleID == "ai.claude.cache" {
+			sawNewRule = true
+		}
+	}
+	if !sawNewRule {
+		t.Fatal("应扫到新规则 ai.claude.cache 的项")
 	}
 }
 
@@ -858,6 +876,32 @@ func TestClaudeHistoryRunExtra(t *testing.T) {
 	})
 }
 
+func TestRunExtraTrashFailureReason(t *testing.T) {
+	fx := setupClaudeHistory(t)
+	fx.f.Env.Finder = false
+	res := scanAITools(t, fx.f)
+	it, ok := find(res, "ai.history.claude:~/.claude/projects/-Users-x-Project-a/"+claudeSessionA+".jsonl")
+	if !ok {
+		t.Fatal("未扫到 1111 会话项")
+	}
+	projDir := filepath.Dir(fx.jsonlA)
+	if err := os.Chmod(projDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(projDir, 0o755) })
+
+	rep := Run(context.Background(), fx.f.Env, []Item{it}, RunOptions{})
+	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusFailed {
+		t.Fatalf("附加路径移到废纸篓失败应 Failed：%+v", rep.Outcomes)
+	}
+	if got := rep.Outcomes[0].Reason; got != "没有权限" {
+		t.Fatalf("附加路径失败原因 = %q，want %q", got, "没有权限")
+	}
+	if !exists(fx.jsonlA) || !exists(fx.dirA) {
+		t.Fatal("附加路径失败时主路径和附加路径都应还在")
+	}
+}
+
 func TestProjectRootsDefault(t *testing.T) {
 	f := newFakeEnv(t)
 	for _, name := range []string{"Project", "code"} {
@@ -1274,6 +1318,38 @@ func TestCodexWorktreeDiscovery(t *testing.T) {
 	}
 	if it.Path != wt {
 		t.Errorf("Path = %q，want %q", it.Path, wt)
+	}
+}
+
+func TestCodexWorktreeRepoOutsideHomeSkipped(t *testing.T) {
+	f := newWorktreeEnv(t)
+	f.Env.ProjectRoots = nil
+	repo := newRepo(t, f, "repo")
+	codexRoot := filepath.Join(f.Home, ".codex", "worktrees")
+	if err := os.MkdirAll(codexRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(codexRoot, "ctx-menu")
+	runGit(t, repo, "worktree", "add", "-b", "ctx-menu", wt)
+
+	// 家目录外的仓库（在测试临时目录树里）：它的 worktree 不应列出。
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsideRepo := filepath.Join(outside, "repo")
+	if err := os.MkdirAll(outsideRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, outsideRepo, "init", "-q")
+	runGit(t, outsideRepo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init")
+	evilWT := filepath.Join(codexRoot, "outside")
+	runGit(t, outsideRepo, "worktree", "add", "-b", "outside", evilWT)
+
+	res := scanAITools(t, f)
+	items := itemsByRule(res, "ai.worktrees")
+	if len(items) != 1 || items[0].Path != wt {
+		t.Fatalf("只应列出家目录内的 worktree %s，实际 %+v", wt, items)
 	}
 }
 
