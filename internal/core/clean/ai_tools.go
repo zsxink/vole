@@ -64,6 +64,10 @@ func aiToolRules() []Rule {
 			ID: "ai.history.codex", Title: i18n.T("Codex 对话历史"), Disposal: ToTrash, Custom: codexHistory,
 			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
 		},
+		Rule{
+			ID: "ai.worktrees", Title: i18n.T("Worktree"), Custom: worktreeCandidates, PreDelete: noOpenFiles,
+			Note: i18n.T("只移除干净的工作树，分支会保留。"),
+		},
 	)
 }
 
@@ -544,4 +548,208 @@ func codexHistory(ctx context.Context, env *Env) ([]Candidate, error) {
 		}
 	}
 	return out, nil
+}
+
+// worktreeInfo 是一个发现的 git worktree：路径、所属仓库和它的 gitdir 元数据目录。
+type worktreeInfo struct {
+	path   string
+	repo   string
+	gitdir string
+}
+
+// worktreeCandidates 列出项目根目录和 ~/.codex/worktrees 下的 git worktree；
+// 干净的项用 git worktree remove 移除（分支保留），有未提交改动、被锁定或判断不了的项标为 Blocked。
+func worktreeCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
+	git, err := env.LookPath("git")
+	if err != nil {
+		return nil, errors.New(i18n.T("没有找到 git，无法检查 Worktree"))
+	}
+	var found []worktreeInfo
+	seen := map[string]bool{}
+	add := func(path, repo, gitdir string) {
+		path = filepath.Clean(path)
+		if seen[path] {
+			return
+		}
+		seen[path] = true
+		found = append(found, worktreeInfo{path: path, repo: filepath.Clean(repo), gitdir: gitdir})
+	}
+	for _, root := range env.ProjectRoots {
+		if info, err := os.Stat(root); err != nil || !info.IsDir() {
+			continue
+		}
+		discoverProjectWorktrees(root, add)
+	}
+	discoverCodexWorktrees(filepath.Clean(env.expand("~/.codex/worktrees")), add)
+
+	var out []Candidate
+	for _, wt := range found {
+		info, err := os.Lstat(wt.path)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if validatePath(wt.path, env, true) != nil {
+			continue
+		}
+		blocked, kind := worktreeBlocked(ctx, env, git, wt)
+		out = append(out, Candidate{
+			Path:    wt.path,
+			Target:  Whole,
+			Command: []string{git, "-C", wt.repo, "worktree", "remove", wt.path},
+			Title:   worktreeBranch(wt.gitdir, wt.path),
+			Group:   filepath.Base(wt.repo),
+			Blocked: blocked,
+			Block:   kind,
+			Confirm: true,
+			Note:    i18n.T("只移除干净的工作树，分支会保留。"),
+		})
+	}
+	return out, nil
+}
+
+// discoverProjectWorktrees 在项目根目录下最多走 4 层，找到 git 仓库后读取
+// .git/worktrees/*/gitdir，只收 <repo>/.claude/worktrees/<name> 和 <repo>/.worktrees/<name>。
+func discoverProjectWorktrees(root string, add func(path, repo, gitdir string)) {
+	root = filepath.Clean(root)
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return nil
+		}
+		if path != root {
+			rel, relErr := filepath.Rel(root, path)
+			if relErr != nil {
+				return fs.SkipDir
+			}
+			depth := len(strings.Split(rel, string(filepath.Separator)))
+			if depth > 4 || strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" {
+				return fs.SkipDir
+			}
+		}
+		if isGitRepoDir(path) {
+			readProjectWorktrees(path, add)
+			return fs.SkipDir
+		}
+		return nil
+	})
+}
+
+func isGitRepoDir(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
+}
+
+func readProjectWorktrees(repo string, add func(path, repo, gitdir string)) {
+	wtsDir := filepath.Join(repo, ".git", "worktrees")
+	entries, err := os.ReadDir(wtsDir)
+	if err != nil {
+		return
+	}
+	claudeRoot := filepath.Join(repo, ".claude", "worktrees")
+	dotRoot := filepath.Join(repo, ".worktrees")
+	for _, e := range entries {
+		gitdir := filepath.Join(wtsDir, e.Name())
+		data, err := os.ReadFile(filepath.Join(gitdir, "gitdir"))
+		if err != nil {
+			continue
+		}
+		content := strings.TrimSpace(string(data))
+		if content == "" {
+			continue
+		}
+		if !filepath.IsAbs(content) {
+			content = filepath.Join(gitdir, content)
+		}
+		content = filepath.Clean(content)
+		if !strings.HasSuffix(content, "/.git") {
+			continue
+		}
+		wt := filepath.Dir(content)
+		if parent := filepath.Dir(wt); parent != claudeRoot && parent != dotRoot {
+			continue
+		}
+		add(wt, repo, gitdir)
+	}
+}
+
+// discoverCodexWorktrees 在 ~/.codex/worktrees 下最多走 2 层，遇到 .git 是普通文件的目录，
+// 从 gitdir: 指向的 <repo>/.git/worktrees/<id> 反推仓库路径。
+func discoverCodexWorktrees(root string, add func(path, repo, gitdir string)) {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || path == root {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return fs.SkipDir
+		}
+		if depth := len(strings.Split(rel, string(filepath.Separator))); depth > 2 {
+			return fs.SkipDir
+		}
+		info, err := os.Lstat(filepath.Join(path, ".git"))
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		data, err := os.ReadFile(filepath.Join(path, ".git"))
+		if err != nil {
+			return fs.SkipDir
+		}
+		line, _, _ := strings.Cut(string(data), "\n")
+		line = strings.TrimSpace(line)
+		target, ok := strings.CutPrefix(line, "gitdir:")
+		if !ok {
+			return fs.SkipDir
+		}
+		target = strings.TrimSpace(target)
+		if target == "" {
+			return fs.SkipDir
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(path, target)
+		}
+		target = filepath.Clean(target)
+		const marker = "/.git/worktrees/"
+		i := strings.Index(target, marker)
+		if i <= 0 {
+			return fs.SkipDir
+		}
+		add(path, target[:i], target)
+		return fs.SkipDir
+	})
+}
+
+// worktreeBranch 从 <gitdir>/HEAD 取分支名；detached 时取短 hash，读不到时用目录名。
+func worktreeBranch(gitdir, path string) string {
+	data, err := os.ReadFile(filepath.Join(gitdir, "HEAD"))
+	if err != nil {
+		return filepath.Base(path)
+	}
+	content := strings.TrimSpace(string(data))
+	if content == "" {
+		return filepath.Base(path)
+	}
+	if branch, ok := strings.CutPrefix(content, "ref: refs/heads/"); ok {
+		if branch != "" {
+			return branch
+		}
+		return filepath.Base(path)
+	}
+	if len(content) > 7 {
+		content = content[:7]
+	}
+	return content
+}
+
+// worktreeBlocked 判断 worktree 能不能删：git status 出错或有改动、或被 git 锁定都挡住。
+func worktreeBlocked(ctx context.Context, env *Env, git string, wt worktreeInfo) (string, BlockKind) {
+	out, err := env.Run(ctx, git, "-C", wt.path, "status", "--porcelain", "--untracked-files=normal")
+	if err != nil {
+		return i18n.T("无法确认是否有未提交的改动"), BlockOther
+	}
+	if strings.TrimSpace(string(out)) != "" {
+		return i18n.T("有未提交的改动"), BlockOther
+	}
+	if _, err := os.Lstat(filepath.Join(wt.gitdir, "locked")); err == nil {
+		return i18n.T("被 git 锁定"), BlockOther
+	}
+	return "", BlockNone
 }

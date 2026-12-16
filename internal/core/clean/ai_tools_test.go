@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1021,5 +1022,271 @@ func TestCodexHistoryRun(t *testing.T) {
 		if !exists(p) {
 			t.Errorf("其他文件不应被删：%s", p)
 		}
+	}
+}
+
+func gitBin(t *testing.T) string {
+	t.Helper()
+	p, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("没有 git")
+	}
+	return p
+}
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(gitBin(t), append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v 失败：%v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+func newRepo(t *testing.T, f *fakeEnv, rel string) string {
+	t.Helper()
+	repo := filepath.Join(f.Home, rel)
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "init", "-q")
+	runGit(t, repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init")
+	return repo
+}
+
+func newWorktreeEnv(t *testing.T) *fakeEnv {
+	t.Helper()
+	f := newFakeEnv(t)
+	f.tools["git"] = gitBin(t)
+	f.runFn = func(name string, args []string) ([]byte, error) {
+		return runCommand(context.Background(), name, args...)
+	}
+	return f
+}
+
+func TestWorktreeScanAndRemove(t *testing.T) {
+	f := newWorktreeEnv(t)
+	projects := filepath.Join(f.Home, "projects")
+	repo := newRepo(t, f, "projects/vole")
+	fixWt := filepath.Join(repo, ".claude", "worktrees", "fix-login")
+	if err := os.MkdirAll(filepath.Join(repo, ".claude", "worktrees"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "worktree", "add", "-b", "fix-login", fixWt)
+	notesWt := filepath.Join(repo, ".worktrees", "notes")
+	if err := os.MkdirAll(filepath.Join(repo, ".worktrees"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "worktree", "add", "-b", "notes", notesWt)
+	other := filepath.Join(f.Home, "other")
+	runGit(t, repo, "worktree", "add", "-b", "other", other)
+	f.Env.ProjectRoots = []string{projects}
+
+	res := scanAITools(t, f)
+	items := itemsByRule(res, "ai.worktrees")
+	if len(items) != 2 {
+		t.Fatalf("ai.worktrees 应列 2 项，实际 %d：%+v", len(items), items)
+	}
+	byTitle := map[string]Item{}
+	for _, it := range items {
+		byTitle[it.Title] = it
+	}
+	git := gitBin(t)
+	for _, c := range []struct{ title, wt string }{{"fix-login", fixWt}, {"notes", notesWt}} {
+		it, ok := byTitle[c.title]
+		if !ok {
+			t.Fatalf("缺少 %s 项；实际 %+v", c.title, items)
+		}
+		if it.Group != "vole" {
+			t.Errorf("%s 的 Group = %q，want vole", c.title, it.Group)
+		}
+		if want := []string{git, "-C", repo, "worktree", "remove", c.wt}; !slices.Equal(it.Command, want) {
+			t.Errorf("%s 的 Command = %v，want %v", c.title, it.Command, want)
+		}
+		if it.Default || it.Disposal != Permanent || it.Blocked != "" || it.Block != BlockNone {
+			t.Errorf("%s 的 Default/Disposal/Blocked/Block = %v/%v/%q/%v", c.title, it.Default, it.Disposal, it.Blocked, it.Block)
+		}
+	}
+	for _, it := range res.Items() {
+		if it.Path == other || it.Path == repo {
+			t.Errorf("不应列出 %s（项 %s）", it.Path, it.ID)
+		}
+	}
+
+	rep := Run(context.Background(), f.Env, items, RunOptions{})
+	if len(rep.Outcomes) != 2 {
+		t.Fatalf("Run 结果数 = %d，want 2", len(rep.Outcomes))
+	}
+	for _, o := range rep.Outcomes {
+		if o.Status != StatusDone {
+			t.Errorf("%s 的 Run 状态 = %s（%s），want %s", o.Item.Path, o.Status, o.Reason, StatusDone)
+		}
+	}
+	if exists(fixWt) || exists(notesWt) {
+		t.Error("两个 worktree 目录都应已删除")
+	}
+	for _, branch := range []string{"fix-login", "notes"} {
+		if out := strings.TrimSpace(runGit(t, repo, "branch", "--list", branch)); out == "" {
+			t.Errorf("分支 %s 应保留", branch)
+		}
+	}
+}
+
+func TestWorktreeBlocked(t *testing.T) {
+	f := newWorktreeEnv(t)
+	projects := filepath.Join(f.Home, "projects")
+	repo := newRepo(t, f, "projects/vole")
+	if err := os.MkdirAll(filepath.Join(repo, ".claude", "worktrees"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(repo, ".claude", "worktrees", "fix-login")
+	runGit(t, repo, "worktree", "add", "-b", "fix-login", wt)
+	f.Env.ProjectRoots = []string{projects}
+
+	findWT := func(t *testing.T, res *ScanResult) Item {
+		t.Helper()
+		for _, it := range itemsByRule(res, "ai.worktrees") {
+			if it.Path == wt {
+				return it
+			}
+		}
+		t.Fatalf("未扫到 worktree %s：%+v", wt, itemsByRule(res, "ai.worktrees"))
+		return Item{}
+	}
+
+	// dirty：有未跟踪文件
+	if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	it := findWT(t, scanAITools(t, f))
+	if it.Blocked != "有未提交的改动" || it.Block != BlockOther {
+		t.Errorf("dirty 项 Blocked/Block = %q/%v，want 有未提交的改动/BlockOther", it.Blocked, it.Block)
+	}
+	if err := os.Remove(filepath.Join(wt, "wip.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	// locked：<gitdir>/locked 存在
+	gitdirs, err := filepath.Glob(filepath.Join(repo, ".git", "worktrees", "*", "gitdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedPath := ""
+	for _, gd := range gitdirs {
+		data, err := os.ReadFile(gd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := strings.TrimSpace(string(data))
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(gd), target)
+		}
+		if filepath.Dir(filepath.Clean(target)) != wt {
+			continue
+		}
+		lockedPath = filepath.Join(filepath.Dir(gd), "locked")
+		if err := os.WriteFile(lockedPath, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lockedPath == "" {
+		t.Fatalf("没有找到 %s 的 gitdir 文件", wt)
+	}
+	it = findWT(t, scanAITools(t, f))
+	if it.Blocked != "被 git 锁定" || it.Block != BlockOther {
+		t.Errorf("locked 项 Blocked/Block = %q/%v，want 被 git 锁定/BlockOther", it.Blocked, it.Block)
+	}
+	if err := os.Remove(lockedPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// 扫描后变 dirty：Run 跳过
+	res := scanAITools(t, f)
+	clean := findWT(t, res)
+	if clean.Blocked != "" || clean.Block != BlockNone {
+		t.Fatalf("干净 worktree 应可选：Blocked=%q Block=%v", clean.Blocked, clean.Block)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "later.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep := Run(context.Background(), f.Env, []Item{clean}, RunOptions{})
+	if len(rep.Outcomes) != 1 {
+		t.Fatalf("Run 结果数 = %d，want 1", len(rep.Outcomes))
+	}
+	o := rep.Outcomes[0]
+	if o.Status != StatusSkipped || o.Reason != "有未提交的改动" {
+		t.Errorf("扫描后变 dirty：Status/Reason = %s/%q，want %s/有未提交的改动", o.Status, o.Reason, StatusSkipped)
+	}
+	if !exists(wt) {
+		t.Error("变 dirty 的 worktree 目录应还在")
+	}
+}
+
+func TestWorktreeSymlinkSkipped(t *testing.T) {
+	f := newWorktreeEnv(t)
+	repo := newRepo(t, f, "repo")
+	wtsDir := filepath.Join(repo, ".claude", "worktrees")
+	if err := os.MkdirAll(wtsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkWT := filepath.Join(wtsDir, "link-wt")
+	runGit(t, repo, "worktree", "add", "-b", "link-wt", linkWT)
+	realWT := filepath.Join(wtsDir, "real-wt")
+	if err := os.Rename(linkWT, realWT); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realWT, linkWT); err != nil {
+		t.Fatal(err)
+	}
+	f.Env.ProjectRoots = []string{f.Home}
+
+	res := scanAITools(t, f)
+	for _, it := range itemsByRule(res, "ai.worktrees") {
+		if it.Path == linkWT {
+			t.Errorf("symlink 的 worktree 不应列出：%s", it.Path)
+		}
+	}
+}
+
+func TestCodexWorktreeDiscovery(t *testing.T) {
+	f := newWorktreeEnv(t)
+	f.Env.ProjectRoots = nil
+	repo := newRepo(t, f, "repo")
+	codexRoot := filepath.Join(f.Home, ".codex", "worktrees")
+	if err := os.MkdirAll(codexRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(codexRoot, "ctx-menu")
+	runGit(t, repo, "worktree", "add", "-b", "ctx-menu", wt)
+
+	res := scanAITools(t, f)
+	items := itemsByRule(res, "ai.worktrees")
+	if len(items) != 1 {
+		t.Fatalf("ai.worktrees 应列 1 项，实际 %d：%+v", len(items), items)
+	}
+	it := items[0]
+	if it.Group != "repo" {
+		t.Errorf("Group = %q，want repo", it.Group)
+	}
+	if it.Title != "ctx-menu" {
+		t.Errorf("Title = %q，want ctx-menu", it.Title)
+	}
+	if it.Path != wt {
+		t.Errorf("Path = %q，want %q", it.Path, wt)
+	}
+}
+
+func TestWorktreeGitMissing(t *testing.T) {
+	f := newFakeEnv(t)
+	res := scanAITools(t, f)
+	if items := itemsByRule(res, "ai.worktrees"); len(items) != 0 {
+		t.Errorf("没有 git 时不应列出 worktree：%+v", items)
+	}
+	if len(res.Categories) != 1 {
+		t.Fatalf("应返回 1 个类别：%+v", res.Categories)
+	}
+	if note := res.Categories[0].Note; !strings.Contains(note, "Worktree：没有找到 git，无法检查 Worktree") {
+		t.Errorf("类别 Note = %q，应包含 Worktree 找不到 git 的说明", note)
 	}
 }

@@ -666,4 +666,10 @@ var en = map[string]string{
 	"已卸载 app 留下的数据，默认不勾，确认后再清理":                           "Data left behind by uninstalled apps. Unchecked by default — review before cleaning",
 	"没有找到已安装的 app，无法判断卸载残留":                               "No installed apps found; cannot identify uninstall leftovers",
 	"无法读取进程列表，无法判断卸载残留":                                   "Couldn't read the process list; cannot identify uninstall leftovers",
+	"Worktree": "Worktree",
+	"没有找到 git，无法检查 Worktree": "git not found; cannot check worktrees",
+	"有未提交的改动":                "Uncommitted changes",
+	"被 git 锁定":               "Locked by git",
+	"无法确认是否有未提交的改动":          "Cannot confirm whether there are uncommitted changes",
+	"只移除干净的工作树，分支会保留。":       "Only clean worktrees are removed; branches are kept.",
 }
