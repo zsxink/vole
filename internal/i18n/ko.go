@@ -249,6 +249,8 @@ var ko = map[string]string{
 	"Claude Code 对话历史":             "Claude Code 대화 기록",
 	"移到废纸篓后可以从废纸篓找回":               "휴지통으로 옮겨지며 휴지통에서 다시 찾을 수 있어요",
 	"Claude Code · %s":             "Claude Code · %s",
+	"Codex 对话历史":                   "Codex 대화 기록",
+	"Codex · %s":                   "Codex · %s",
 	"MCP 日志等临时文件。":                 "MCP 로그 같은 임시 파일이에요.",
 	"Grok Bot 缓存":                  "Grok Bot 캐시",
 	"Grok Bot 网页缓存":                "Grok Bot 웹 캐시",

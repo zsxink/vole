@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"vole/internal/core/fsops"
 )
 
@@ -865,5 +867,159 @@ func TestProjectRootsDefault(t *testing.T) {
 	want := []string{filepath.Join(f.Home, "Project"), filepath.Join(f.Home, "code")}
 	if got := existingProjectRoots(f.Home); !slices.Equal(got, want) {
 		t.Fatalf("existingProjectRoots = %v，want %v", got, want)
+	}
+}
+
+const (
+	codexThreadActive = "019f5470-a5f7-77a2-92ce-4e24b212c559"
+	codexThreadLocked = "019f5590-e421-7e52-9b8f-6ac7024aeacc"
+	codexThreadArch   = "019f5e25-2a24-7073-8b45-246f0f791e31"
+	codexThreadOct    = "019f0000-0000-7000-8000-000000000001"
+)
+
+type codexHistoryFixture struct {
+	f        *fakeEnv
+	active   string
+	locked   string
+	archived string
+	notes    string
+	oct      string
+	lockPath string
+	lockFile *os.File
+}
+
+func setupCodexHistory(t *testing.T) *codexHistoryFixture {
+	t.Helper()
+	f := newFakeEnv(t)
+	active := f.file(t, ".codex/sessions/2026/11/18/rollout-2026-11-18T10-42-05-"+codexThreadActive+".jsonl.zst", 1024)
+	locked := f.file(t, ".codex/sessions/2026/11/18/rollout-2026-11-18T11-00-00-"+codexThreadLocked+".jsonl", 1024)
+	archived := f.file(t, ".codex/archived_sessions/rollout-2026-09-02T09-00-00-"+codexThreadArch+".jsonl.zst", 1024)
+	notes := f.file(t, ".codex/archived_sessions/notes.jsonl", 1024)
+	oct := f.file(t, ".codex/sessions/2026/10/03/rollout-2026-10-03T08-05-00-"+codexThreadOct+".jsonl.zst", 1024)
+
+	index := strings.Join([]string{
+		`{"id":"` + codexThreadActive + `","thread_name":"整理笔记"}`,
+		`{"id":"` + codexThreadLocked + `","thread_name":"被锁的会话"}`,
+		`{"id":"` + codexThreadArch + `","thread_name":"审查应用优化"}`,
+	}, "\n") + "\n"
+	idxPath := filepath.Join(f.Home, ".codex", "session_index.jsonl")
+	if err := os.WriteFile(idxPath, []byte(index), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lockPath := f.file(t, ".codex/thread-writer-locks/"+codexThreadLocked+".lock", 0)
+	lf, err := os.OpenFile(lockPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		lf.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = unix.Flock(int(lf.Fd()), unix.LOCK_UN)
+		_ = lf.Close()
+	})
+
+	return &codexHistoryFixture{
+		f: f, active: active, locked: locked, archived: archived, notes: notes, oct: oct,
+		lockPath: lockPath, lockFile: lf,
+	}
+}
+
+func TestCodexHistoryScan(t *testing.T) {
+	fx := setupCodexHistory(t)
+	res := scanAITools(t, fx.f)
+	items := itemsByRule(res, "ai.history.codex")
+	if len(items) != 3 {
+		t.Fatalf("ai.history.codex 应列 3 项，实际 %d：%+v", len(items), items)
+	}
+	byPath := map[string]Item{}
+	for _, it := range items {
+		byPath[it.Path] = it
+	}
+
+	arch, ok := byPath[fx.archived]
+	if !ok {
+		t.Fatalf("缺少归档项 %s；实际 %+v", fx.archived, items)
+	}
+	if arch.Title != "审查应用优化" {
+		t.Errorf("归档项 Title = %q，want %q", arch.Title, "审查应用优化")
+	}
+	if arch.Group != "Codex · 2026-09" {
+		t.Errorf("归档项 Group = %q，want %q", arch.Group, "Codex · 2026-09")
+	}
+	if arch.Disposal != ToTrash || arch.Default || arch.Target != Whole {
+		t.Errorf("归档项 Disposal/Default/Target = %v/%v/%v", arch.Disposal, arch.Default, arch.Target)
+	}
+
+	oct, ok := byPath[fx.oct]
+	if !ok {
+		t.Fatalf("缺少 10月3日 项 %s；实际 %+v", fx.oct, items)
+	}
+	if oct.Title != "10月3日 08:05" {
+		t.Errorf("10月3日 项 Title = %q，want %q", oct.Title, "10月3日 08:05")
+	}
+	if oct.Group != "Codex · 2026-10" {
+		t.Errorf("10月3日 项 Group = %q，want %q", oct.Group, "Codex · 2026-10")
+	}
+
+	for _, it := range res.Items() {
+		if it.Path == fx.locked {
+			t.Errorf("被锁的会话不应出现：%s", it.Path)
+		}
+		if it.Path == fx.notes {
+			t.Errorf("notes.jsonl 不应出现：%s", it.Path)
+		}
+	}
+
+	// 解锁后重扫，被锁的会话出现。
+	if err := unix.Flock(int(fx.lockFile.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	res = scanAITools(t, fx.f)
+	items = itemsByRule(res, "ai.history.codex")
+	if len(items) != 4 {
+		t.Fatalf("解锁后 ai.history.codex 应列 4 项，实际 %d：%+v", len(items), items)
+	}
+	var lockedItem *Item
+	for i := range items {
+		if items[i].Path == fx.locked {
+			lockedItem = &items[i]
+		}
+	}
+	if lockedItem == nil {
+		t.Fatalf("解锁后应出现被锁的会话 %s；实际 %+v", fx.locked, items)
+	}
+	if lockedItem.Title != "被锁的会话" {
+		t.Errorf("解锁后 Title = %q，want %q", lockedItem.Title, "被锁的会话")
+	}
+	if lockedItem.Group != "Codex · 2026-11" {
+		t.Errorf("解锁后 Group = %q，want %q", lockedItem.Group, "Codex · 2026-11")
+	}
+}
+
+func TestCodexHistoryRun(t *testing.T) {
+	fx := setupCodexHistory(t)
+	fx.f.Env.Finder = false
+	res := scanAITools(t, fx.f)
+	it, ok := find(res, "ai.history.codex:~/.codex/archived_sessions/rollout-2026-09-02T09-00-00-"+codexThreadArch+".jsonl.zst")
+	if !ok {
+		t.Fatal("未扫到归档会话项")
+	}
+	rep := Run(context.Background(), fx.f.Env, []Item{it}, RunOptions{})
+	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusDone {
+		t.Fatalf("Run 结果 = %+v，want StatusDone", rep.Outcomes)
+	}
+	if exists(fx.archived) {
+		t.Error("归档会话应已移走")
+	}
+	if !exists(filepath.Join(fx.f.Home, ".Trash", filepath.Base(fx.archived))) {
+		t.Error("废纸篓里应有归档会话")
+	}
+	for _, p := range []string{fx.active, fx.locked, fx.notes, fx.oct} {
+		if !exists(p) {
+			t.Errorf("其他文件不应被删：%s", p)
+		}
 	}
 }

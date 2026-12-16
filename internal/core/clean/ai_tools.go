@@ -7,12 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"vole/internal/i18n"
 )
@@ -54,6 +58,10 @@ func aiToolRules() []Rule {
 		},
 		Rule{
 			ID: "ai.history.claude", Title: i18n.T("Claude Code 对话历史"), Disposal: ToTrash, Custom: claudeHistory,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
+		},
+		Rule{
+			ID: "ai.history.codex", Title: i18n.T("Codex 对话历史"), Disposal: ToTrash, Custom: codexHistory,
 			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
 		},
 	)
@@ -426,6 +434,113 @@ func claudeHistory(ctx context.Context, env *Env) ([]Candidate, error) {
 				c.Extra = []string{dir}
 			}
 			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// codexRolloutRe 匹配 Codex 对话历史的 rollout 文件名（可选 .zst 压缩）。
+var codexRolloutRe = regexp.MustCompile(`^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-([0-9a-fA-F-]+)\.jsonl(?:\.zst)?$`)
+
+// codexThreadNames 读 ~/.codex/session_index.jsonl，返回 id → thread_name；文件不存在返回 nil。
+func codexThreadNames(env *Env) map[string]string {
+	data, err := os.ReadFile(env.expand("~/.codex/session_index.jsonl"))
+	if err != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var e struct {
+			ID         string `json:"id"`
+			ThreadName string `json:"thread_name"`
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			continue
+		}
+		out[e.ID] = e.ThreadName
+	}
+	return out
+}
+
+// codexLockHeld 判断 Codex 线程写锁是否被持有：拿不到锁或读不了锁文件（除不存在外）都算被占用。
+func codexLockHeld(env *Env, id string) bool {
+	path := env.expand("~/.codex/thread-writer-locks/" + id + ".lock")
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		return true
+	}
+	defer f.Close()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return true
+	}
+	_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	return false
+}
+
+// codexHistory 列出 ~/.codex/sessions 和 ~/.codex/archived_sessions 下的 Codex 对话历史 rollout 文件；
+// 正在被写入（写锁被持有）的线程跳过。
+func codexHistory(ctx context.Context, env *Env) ([]Candidate, error) {
+	names := codexThreadNames(env)
+	var out []Candidate
+	add := func(path string, m []string) {
+		id := m[7]
+		if codexLockHeld(env, id) {
+			return
+		}
+		if validatePath(path, env, true) != nil {
+			return
+		}
+		y, _ := strconv.Atoi(m[1])
+		mo, _ := strconv.Atoi(m[2])
+		d, _ := strconv.Atoi(m[3])
+		h, _ := strconv.Atoi(m[4])
+		mi, _ := strconv.Atoi(m[5])
+		s, _ := strconv.Atoi(m[6])
+		t := time.Date(y, time.Month(mo), d, h, mi, s, 0, time.Local)
+		title := names[id]
+		if title == "" {
+			title = t.Format(i18n.T("1月2日 15:04"))
+		}
+		out = append(out, Candidate{
+			Path:    path,
+			Target:  Whole,
+			Confirm: true,
+			Title:   title,
+			Group:   i18n.Tf("Codex · %s", m[1]+"-"+m[2]),
+			Note:    i18n.T("移到废纸篓后可以从废纸篓找回"),
+		})
+	}
+
+	sessionsDir := filepath.Clean(env.expand("~/.codex/sessions"))
+	_ = filepath.WalkDir(sessionsDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if m := codexRolloutRe.FindStringSubmatch(d.Name()); m != nil {
+			add(path, m)
+		}
+		return nil
+	})
+
+	archivedDir := filepath.Clean(env.expand("~/.codex/archived_sessions"))
+	if entries, err := os.ReadDir(archivedDir); err == nil {
+		for _, e := range entries {
+			if !e.Type().IsRegular() {
+				continue
+			}
+			if m := codexRolloutRe.FindStringSubmatch(e.Name()); m != nil {
+				add(filepath.Join(archivedDir, e.Name()), m)
+			}
 		}
 	}
 	return out, nil

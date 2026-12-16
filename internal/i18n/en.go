@@ -250,6 +250,8 @@ var en = map[string]string{
 	"Claude Code 对话历史":             "Claude Code conversation history",
 	"移到废纸篓后可以从废纸篓找回":               "Moved to the Trash, where you can get it back",
 	"Claude Code · %s":             "Claude Code · %s",
+	"Codex 对话历史":                   "Codex conversation history",
+	"Codex · %s":                   "Codex · %s",
 	"MCP 日志等临时文件。":                 "Temporary files such as MCP logs.",
 	"Grok Bot 缓存":                  "Grok Bot Cache",
 	"Grok Bot 网页缓存":                "Grok Bot Web Cache",
