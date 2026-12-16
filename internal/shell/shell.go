@@ -265,10 +265,15 @@ func (s *Shell) showPanel() {
 	s.fly.Show()
 }
 
-// post 把后台结果排到主线程：主窗口在就随窗口刷新，窗口已销毁时直接派发（提醒等仍要更新菜单栏）。
+// post 把后台结果排到主线程：主窗口在就随窗口刷新，窗口已销毁时借菜单栏面板的 Update 异步派发
+// （RunOnMain 会阻塞调用方，退出时 Runner.Close 正等这个后台 goroutine，会互相卡死）。
 func (s *Shell) post(fn func()) {
 	if w := s.win; w != nil && !w.IsDestroyed() {
 		w.Update(fn)
+		return
+	}
+	if f := s.fly; f != nil && !f.IsDestroyed() {
+		f.Update(fn)
 		return
 	}
 	s.mainThread(fn)
