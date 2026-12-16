@@ -50,19 +50,37 @@ func Probe() Info {
 	}
 }
 
-// fullDiskAccess 用用户级 TCC.db 判断：它只有拿到完全磁盘访问的进程才能读。
-// 权限被拒 = 未授权；能打开 = 已授权；文件不存在等其他情况 = 未知。
+// fullDiskAccess 用受 TCC 保护的路径判断是否拿到完全磁盘访问：
+// 能打开 = 已授权；权限被拒 = 未授权；都不存在 = 未知。
+// 用户级 TCC.db 在新版 macOS 上可能不存在（实测 macOS 27 就没有），
+// 所以还要探测一定存在的系统级 TCC.db，再留几个用户目录兜底。
 func fullDiskAccess(home string) Access {
-	if home == "" {
-		return AccessUnknown
+	return probeAccess(fdaProbes(home))
+}
+
+func fdaProbes(home string) []string {
+	var paths []string
+	if home != "" {
+		paths = append(paths,
+			filepath.Join(home, "Library", "Application Support", "com.apple.TCC", "TCC.db"),
+			filepath.Join(home, "Library", "Safari"),
+			filepath.Join(home, "Library", "Mail"),
+			filepath.Join(home, "Library", "Messages"),
+		)
 	}
-	f, err := os.Open(filepath.Join(home, "Library", "Application Support", "com.apple.TCC", "TCC.db"))
-	if err == nil {
-		f.Close()
-		return AccessGranted
-	}
-	if errors.Is(err, fs.ErrPermission) {
-		return AccessDenied
+	return append(paths, "/Library/Application Support/com.apple.TCC/TCC.db")
+}
+
+func probeAccess(paths []string) Access {
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err == nil {
+			f.Close()
+			return AccessGranted
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return AccessDenied
+		}
 	}
 	return AccessUnknown
 }
