@@ -22,13 +22,15 @@ import (
 
 // fakeBackend 是假的清理数据源：扫描返回固定结果，清理只记录清单、按 gate 一项一项「完成」，绝不碰磁盘。
 type fakeBackend struct {
-	mu       sync.Mutex
-	res      *core.ScanResult
-	scanGate chan struct{}
-	runGate  chan struct{}
-	runs     [][]core.Item
-	runCtxs  []context.Context
-	fail     string // 这个项 ID 返回失败
+	mu         sync.Mutex
+	res        *core.ScanResult
+	scanGate   chan struct{}
+	aiRes      *core.ScanResult
+	aiScanGate chan struct{}
+	runGate    chan struct{}
+	runs       [][]core.Item
+	runCtxs    []context.Context
+	fail       string // 这个项 ID 返回失败
 }
 
 func (f *fakeBackend) Scan(ctx context.Context, progress func(string, bool)) (*core.ScanResult, error) {
@@ -44,6 +46,22 @@ func (f *fakeBackend) Scan(ctx context.Context, progress func(string, bool)) (*c
 	progress("开发者缓存", true)
 	progress("浏览器缓存", true)
 	return f.res, nil
+}
+
+func (f *fakeBackend) ScanAITools(ctx context.Context, progress func(string, bool)) (*core.ScanResult, error) {
+	progress("AI 工具清理与维护", false)
+	if f.aiScanGate != nil {
+		select {
+		case <-f.aiScanGate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	progress("AI 工具清理与维护", true)
+	if f.aiRes != nil {
+		return f.aiRes, nil
+	}
+	return &core.ScanResult{}, nil
 }
 
 func (f *fakeBackend) Run(ctx context.Context, items []core.Item, progress func(int, int, core.Outcome)) *core.RunReport {

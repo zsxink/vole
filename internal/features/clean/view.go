@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	core "vole/internal/core/clean"
 	"vole/internal/i18n"
 	"vole/internal/kit"
 )
@@ -33,6 +34,10 @@ func (m *Module) View(c *ui.Context) {
 		m.cleaningView(c, t)
 	case phaseDone:
 		m.doneView(c, t)
+	case phaseAIScanning:
+		m.scanningView(c, t)
+	case phaseAIResults:
+		m.aiResultsView(c, t)
 	default:
 		m.homeView(c, t)
 	}
@@ -52,6 +57,24 @@ func (m *Module) homeView(c *ui.Context, t kit.Theme) {
 			ui.Text(c, i18n.T("扫描")).FontSize(kit.TextTitle).FontWeight(kit.WeightSemibold).SingleLine()
 		})
 		b.OnClick(m.startScan)
+		entry := ui.ButtonBase(c.Key("ai-entry")).Label(i18n.T("AI 工具清理与维护")).Width(420).Padding(12, 14).Gap(12).
+			Radius(kit.RadiusL).Background(t.Surface).Border(1, ui.RGBA(255, 255, 255, 0.07)).Margin(6, 0, 0, 0)
+		if entry.Hovered() {
+			entry.Background(t.Selected)
+		}
+		entry.OnClick(m.openAI)
+		entry.Children(func() {
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Width(34).Height(34).Radius(10).Background(blue.Alpha(0.18)).Center().Shrink(0).Children(func() {
+					ui.Icon(c, catIcons[core.CatAI]).Size(18, 18).TextColor(blue)
+				})
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, i18n.T("AI 工具清理与维护")).FontSize(kit.TextTitle).FontWeight(kit.WeightSemibold).SingleLine()
+					ui.Text(c, i18n.T("旧版本、缓存、临时文件、对话历史与 Worktree")).FontSize(kit.TextSecondary).TextColor(t.Muted).SingleLine().Ellipsis("…")
+				})
+				ui.Icon(c, chevRight).Size(kit.IconM, kit.IconM).Shrink(0).TextColor(t.Muted)
+			})
+		})
 		if m.scanErr != nil {
 			ui.Text(c, i18n.T("扫描失败：")+m.scanErr.Error()).FontSize(kit.TextSecondary).TextColor(red).MaxWidth(480).TextAlign(ui.Center)
 		} else if m.lastOK {

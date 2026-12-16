@@ -21,6 +21,8 @@ import (
 type Backend interface {
 	// Scan 只读扫描；progress 会从多个 goroutine 调用。
 	Scan(ctx context.Context, progress func(category string, done bool)) (*core.ScanResult, error)
+	// ScanAITools 只扫描「AI 工具清理与维护」这一页；progress 会从多个 goroutine 调用。
+	ScanAITools(ctx context.Context, progress func(category string, done bool)) (*core.ScanResult, error)
 	// Run 按清单清理；ctx 取消后当前这一项做完就停。
 	Run(ctx context.Context, items []core.Item, progress func(done, total int, o core.Outcome)) *core.RunReport
 	LastClean() (at time.Time, freed int64, ok bool)
@@ -42,6 +44,10 @@ func (b coreBackend) Scan(ctx context.Context, progress func(string, bool)) (*co
 	return core.ScanWith(ctx, b.env, core.ScanOptions{Progress: progress})
 }
 
+func (b coreBackend) ScanAITools(ctx context.Context, progress func(string, bool)) (*core.ScanResult, error) {
+	return core.ScanAITools(ctx, b.env, core.ScanOptions{Progress: progress})
+}
+
 func (b coreBackend) Run(ctx context.Context, items []core.Item, progress func(int, int, core.Outcome)) *core.RunReport {
 	return core.Run(ctx, b.env, items, core.RunOptions{Progress: progress})
 }
@@ -52,6 +58,9 @@ func (b coreBackend) LogDir() string                      { return b.env.LogDir 
 type errBackend struct{ err error }
 
 func (b errBackend) Scan(context.Context, func(string, bool)) (*core.ScanResult, error) {
+	return nil, b.err
+}
+func (b errBackend) ScanAITools(context.Context, func(string, bool)) (*core.ScanResult, error) {
 	return nil, b.err
 }
 func (b errBackend) Run(context.Context, []core.Item, func(int, int, core.Outcome)) *core.RunReport {
@@ -68,6 +77,8 @@ const (
 	phaseResults
 	phaseCleaning
 	phaseDone
+	phaseAIScanning
+	phaseAIResults
 )
 
 // Module 是清理模块。
@@ -84,6 +95,12 @@ type Module struct {
 	sel      map[string]bool // 项 ID → 是否勾选
 	expanded map[string]bool // 类别 ID → 是否展开
 	confirm  bool            // 确认框是否打开
+
+	aiRes    *core.ScanResult
+	aiSel    map[string]bool // AI 项 ID → 是否勾选
+	aiOpen   map[string]bool // AI 分组 key → 是否展开
+	aiChip   int             // 对话历史的时间筛选（天）
+	aiReturn phase           // 关闭 AI 页后回到的阶段
 
 	plan       []core.Item // 正在清理的清单
 	runDone    int
@@ -109,6 +126,7 @@ var (
 // New 创建清理模块。
 func New(be Backend) *Module {
 	return &Module{be: be, theme: kit.Ocean(), sel: map[string]bool{}, expanded: map[string]bool{},
+		aiSel: map[string]bool{}, aiOpen: map[string]bool{},
 		reveal:   mygo.Shell.ShowItemInFolder,
 		openPath: func(p string) { _ = mygo.Shell.OpenPath(p) },
 		openSettings: func() {
@@ -124,7 +142,8 @@ func (m *Module) Init(h module.Host) { m.tasks = h.Tasks() }
 
 // FullPage：结果、清理中、完成页整页铺满，隐藏顶部 tab 条（参照 Mole）。
 func (m *Module) FullPage() bool {
-	return m.phase == phaseResults || m.phase == phaseCleaning || m.phase == phaseDone
+	return m.phase == phaseResults || m.phase == phaseCleaning || m.phase == phaseDone ||
+		m.phase == phaseAIScanning || m.phase == phaseAIResults
 }
 
 // OnActivate 回到首屏时刷新「上次清理」；其他阶段保持原状。
@@ -178,10 +197,70 @@ func (m *Module) onScanEvent(e scanEvent) {
 	m.phase = phaseResults
 }
 
-// cancelScan 取消扫描，回到首屏。
+// cancelScan 取消扫描，回到首屏（AI 扫描回到进入前的页面）。
 func (m *Module) cancelScan() {
+	if m.phase == phaseAIScanning {
+		m.tasks.Cancel("ai-scan")
+		m.phase, m.running = m.aiReturn, nil
+		return
+	}
 	m.tasks.Cancel("scan")
 	m.phase, m.running = phaseHome, nil
+}
+
+// openAI 进入 AI 工具清理与维护页；只在首屏和结果页可用。
+func (m *Module) openAI() {
+	if m.phase != phaseHome && m.phase != phaseResults {
+		return
+	}
+	m.aiReturn = m.phase
+	m.startAIScan()
+}
+
+func (m *Module) startAIScan() {
+	m.phase, m.running, m.scanErr = phaseAIScanning, nil, nil
+	be := m.be
+	task.Stream(m.tasks, "ai-scan", func(ctx context.Context, emit func(scanEvent)) error {
+		res, err := be.ScanAITools(ctx, func(title string, done bool) { emit(scanEvent{title: title, done: done}) })
+		emit(scanEvent{result: res, err: err, final: true})
+		return nil
+	}, m.onAIScanEvent, nil)
+}
+
+func (m *Module) onAIScanEvent(e scanEvent) {
+	if !e.final {
+		if e.done {
+			m.running = remove(m.running, e.title)
+		} else if !contains(m.running, e.title) {
+			m.running = append(m.running, e.title)
+		}
+		return
+	}
+	if e.result == nil {
+		m.phase, m.scanErr = m.aiReturn, e.err
+		return
+	}
+	m.aiRes = e.result
+	m.aiOpen = map[string]bool{}
+	m.aiSel = map[string]bool{}
+	m.aiChip = 0
+	m.confirm = false
+	m.aiRecommend()
+	m.phase = phaseAIResults
+}
+
+// closeAI 关掉 AI 页，回到进入前的阶段。
+func (m *Module) closeAI() {
+	m.phase = m.aiReturn
+	m.aiRes = nil
+	m.aiSel = map[string]bool{}
+	m.aiOpen = map[string]bool{}
+	m.aiChip = 0
+	m.confirm = false
+	m.scanErr = nil
+	if m.phase == phaseHome {
+		m.refreshLast()
+	}
 }
 
 // closeResults 关掉结果页回首屏（结果丢弃，下次重新扫描）。

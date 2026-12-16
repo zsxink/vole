@@ -173,6 +173,14 @@ func (m *Module) categoryCard(c *ui.Context, t kit.Theme, cat core.CategoryResul
 				}
 				ui.Text(c, note).FontSize(kit.TextSecondary).TextColor(t.Muted).SingleLine().Ellipsis("…").FillWidth()
 			})
+			if cat.ID == core.CatAI {
+				link := ui.ButtonBase(c.Key("ai-maint")).Label(i18n.T("清理与维护 ›")).TextColor(blue).FontSize(kit.TextSecondary).Shrink(0)
+				if link.Hovered() {
+					link.TextColor(white)
+				}
+				link.Children(func() { ui.Text(c, i18n.T("清理与维护 ›")).SingleLine() })
+				link.OnClick(m.openAI)
+			}
 			size := kit.HumanSize(pickedSize) + " / " + kit.HumanSize(cat.Size)
 			if pickedSize == cat.Size {
 				size = kit.HumanSize(cat.Size)
