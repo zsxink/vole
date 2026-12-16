@@ -629,6 +629,232 @@ func TestRunExtraFailureFreed(t *testing.T) {
 	})
 }
 
+const (
+	claudeSessionA      = "11111111-2222-3333-4444-555555555555"
+	claudeSessionB      = "66666666-2222-3333-4444-555555555555"
+	claudeSessionActive = "77777777-2222-3333-4444-555555555555"
+	claudeSessionC      = "88888888-2222-3333-4444-555555555555"
+	claudeSessionDead   = "99999999-2222-3333-4444-555555555555"
+)
+
+type claudeHistoryFixture struct {
+	f           *fakeEnv
+	jsonlA      string
+	dirA        string
+	jsonlB      string
+	jsonlActive string
+	jsonlC      string
+	memory      string
+	notes       string
+	notUUID     string
+	jsonlATime  time.Time
+	dirATime    time.Time
+}
+
+func setupClaudeHistory(t *testing.T) *claudeHistoryFixture {
+	t.Helper()
+	f := newFakeEnv(t)
+	write := func(rel, content string) string {
+		p := filepath.Join(f.Home, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	projA := ".claude/projects/-Users-x-Project-a"
+	projB := ".claude/projects/-Users-x-Project-b"
+
+	jsonlA := write(filepath.Join(projA, claudeSessionA+".jsonl"), `{"type":"x","cwd":"/Users/x/Project/a"}`)
+	jsonlATime := time.Date(2026, 11, 1, 12, 0, 0, 0, time.Local)
+	if err := os.Chtimes(jsonlA, jsonlATime, jsonlATime); err != nil {
+		t.Fatal(err)
+	}
+	dirA := filepath.Join(f.Home, projA, claudeSessionA)
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirA, "sub.bin"), make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dirATime := time.Date(2026, 11, 5, 12, 0, 0, 0, time.Local)
+	if err := os.Chtimes(dirA, dirATime, dirATime); err != nil {
+		t.Fatal(err)
+	}
+
+	jsonlB := write(filepath.Join(projA, claudeSessionB+".jsonl"), `{"type":"x"}`)
+	jsonlActive := write(filepath.Join(projA, claudeSessionActive+".jsonl"), `{"type":"x"}`)
+	memory := write(filepath.Join(projA, "memory", "notes.md"), strings.Repeat("m", 1024))
+	notes := write(filepath.Join(projA, "notes.txt"), strings.Repeat("n", 1024))
+	notUUID := write(filepath.Join(projA, "not-a-uuid.jsonl"), strings.Repeat("u", 1024))
+	jsonlC := write(filepath.Join(projB, claudeSessionC+".jsonl"), `{"type":"x"}`)
+
+	write(".claude/sessions/1.json", `{"pid":111,"sessionId":"`+claudeSessionActive+`"}`)
+	write(".claude/sessions/2.json", `{"pid":222,"sessionId":"`+claudeSessionDead+`"}`)
+	f.Env.PidAlive = func(pid int) bool { return pid == 111 }
+
+	return &claudeHistoryFixture{
+		f: f, jsonlA: jsonlA, dirA: dirA, jsonlB: jsonlB, jsonlActive: jsonlActive,
+		jsonlC: jsonlC, memory: memory, notes: notes, notUUID: notUUID,
+		jsonlATime: jsonlATime, dirATime: dirATime,
+	}
+}
+
+func TestClaudeHistoryScan(t *testing.T) {
+	fx := setupClaudeHistory(t)
+	res := scanAITools(t, fx.f)
+	items := itemsByRule(res, "ai.history.claude")
+	if len(items) != 3 {
+		t.Fatalf("ai.history.claude 应列 3 项，实际 %d：%+v", len(items), items)
+	}
+	byPath := map[string]Item{}
+	for _, it := range items {
+		byPath[it.Path] = it
+	}
+
+	itA, ok := byPath[fx.jsonlA]
+	if !ok {
+		t.Fatalf("缺少 %s；实际 %+v", fx.jsonlA, items)
+	}
+	if len(itA.Extra) != 1 || itA.Extra[0].Path != fx.dirA {
+		t.Fatalf("1111 项 Extra = %+v，want [%s]", itA.Extra, fx.dirA)
+	}
+	if itA.Extra[0].Ident == (Identity{}) {
+		t.Error("1111 项 Extra[0].Ident 应非零")
+	}
+	mainSize, err := diskUsage(context.Background(), fx.jsonlA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirSize, err := diskUsage(context.Background(), fx.dirA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := mainSize + dirSize; itA.Size != want {
+		t.Errorf("1111 项 Size = %d，want %d（主路径 %d + 同名目录 %d）", itA.Size, want, mainSize, dirSize)
+	}
+	if !itA.ModTime.Equal(fx.dirATime) {
+		t.Errorf("1111 项 ModTime = %v，want %v", itA.ModTime, fx.dirATime)
+	}
+	if itA.Group != "Claude Code · /Users/x/Project/a" {
+		t.Errorf("1111 项 Group = %q", itA.Group)
+	}
+	if want := fx.jsonlATime.Format("1月2日 15:04"); itA.Title != want {
+		t.Errorf("1111 项 Title = %q，want %q", itA.Title, want)
+	}
+	if itA.Disposal != ToTrash || itA.Default || itA.Target != Whole {
+		t.Errorf("1111 项 Disposal/Default/Target = %v/%v/%v", itA.Disposal, itA.Default, itA.Target)
+	}
+	if itA.Note != "移到废纸篓后可以从废纸篓找回" {
+		t.Errorf("1111 项 Note = %q", itA.Note)
+	}
+
+	itB, ok := byPath[fx.jsonlB]
+	if !ok {
+		t.Fatalf("缺少 %s；实际 %+v", fx.jsonlB, items)
+	}
+	if len(itB.Extra) != 0 {
+		t.Errorf("6666 项不应有 Extra：%+v", itB.Extra)
+	}
+	if itB.Group != "Claude Code · /Users/x/Project/a" {
+		t.Errorf("6666 项 Group = %q，应取同目录 1111 的 cwd", itB.Group)
+	}
+
+	itC, ok := byPath[fx.jsonlC]
+	if !ok {
+		t.Fatalf("缺少 %s；实际 %+v", fx.jsonlC, items)
+	}
+	if len(itC.Extra) != 0 {
+		t.Errorf("8888 项不应有 Extra：%+v", itC.Extra)
+	}
+	if itC.Group != "Claude Code · -Users-x-Project-b" {
+		t.Errorf("8888 项 Group = %q", itC.Group)
+	}
+
+	excluded := []string{fx.jsonlActive, fx.memory, fx.notes, fx.notUUID, filepath.Dir(fx.memory)}
+	for _, it := range res.Items() {
+		for _, p := range excluded {
+			if it.Path == p {
+				t.Errorf("不应出现在结果里：%s（项 %s）", p, it.ID)
+			}
+		}
+	}
+}
+
+func TestClaudeHistoryRunExtra(t *testing.T) {
+	runCase := func(t *testing.T) (*claudeHistoryFixture, Item) {
+		t.Helper()
+		fx := setupClaudeHistory(t)
+		fx.f.Env.Finder = false
+		res := scanAITools(t, fx.f)
+		it, ok := find(res, "ai.history.claude:~/.claude/projects/-Users-x-Project-a/"+claudeSessionA+".jsonl")
+		if !ok {
+			t.Fatal("未扫到 1111 会话项")
+		}
+		return fx, it
+	}
+
+	t.Run("moves session and companion dir to trash", func(t *testing.T) {
+		fx, it := runCase(t)
+		rep := Run(context.Background(), fx.f.Env, []Item{it}, RunOptions{})
+		if len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusDone {
+			t.Fatalf("Run 结果 = %+v，want StatusDone", rep.Outcomes)
+		}
+		if exists(fx.jsonlA) || exists(fx.dirA) {
+			t.Error("会话文件和同名目录应已移走")
+		}
+		if !exists(filepath.Join(fx.f.Home, ".Trash", claudeSessionA+".jsonl")) {
+			t.Error("废纸篓里应有会话文件")
+		}
+		if !exists(filepath.Join(fx.f.Home, ".Trash", claudeSessionA)) {
+			t.Error("废纸篓里应有同名目录")
+		}
+		if !exists(fx.memory) || !exists(fx.jsonlB) {
+			t.Error("memory/notes.md 和其他会话不应被删")
+		}
+	})
+
+	t.Run("companion replaced after scan is skipped", func(t *testing.T) {
+		fx, it := runCase(t)
+		other := filepath.Join(fx.f.Home, "other")
+		if err := os.MkdirAll(other, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(other, "f"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(fx.dirA, fx.dirA+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(other, fx.dirA); err != nil {
+			t.Fatal(err)
+		}
+		rep := Run(context.Background(), fx.f.Env, []Item{it}, RunOptions{})
+		if len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusSkipped {
+			t.Fatalf("Run 结果 = %+v，want StatusSkipped", rep.Outcomes)
+		}
+		if !exists(fx.jsonlA) {
+			t.Error("主 .jsonl 应仍在原处")
+		}
+	})
+
+	t.Run("companion removed after scan is skipped", func(t *testing.T) {
+		fx, it := runCase(t)
+		if err := os.RemoveAll(fx.dirA); err != nil {
+			t.Fatal(err)
+		}
+		rep := Run(context.Background(), fx.f.Env, []Item{it}, RunOptions{})
+		if len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusSkipped {
+			t.Fatalf("Run 结果 = %+v，want StatusSkipped", rep.Outcomes)
+		}
+		if !exists(fx.jsonlA) {
+			t.Error("主 .jsonl 应仍在原处")
+		}
+	})
+}
+
 func TestProjectRootsDefault(t *testing.T) {
 	f := newFakeEnv(t)
 	for _, name := range []string{"Project", "code"} {

@@ -4,7 +4,9 @@ package clean
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -49,6 +51,10 @@ func aiToolRules() []Rule {
 		Rule{
 			ID: "ai.magpie.cache", Title: i18n.T("Magpie Cache"), Paths: []string{"~/.cache/magpie", "~/Library/Caches/magpie", "~/Library/Caches/com.yetone.magpie"},
 			BundleGuard: true, Default: true, Note: i18n.T("下次打开时会重新生成。"),
+		},
+		Rule{
+			ID: "ai.history.claude", Title: i18n.T("Claude Code 对话历史"), Disposal: ToTrash, Custom: claudeHistory,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
 		},
 	)
 }
@@ -287,4 +293,140 @@ func pidAlive(env *Env, pid int) bool {
 	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// claudeCwdRe 匹配 Claude Code 会话文件开头的 "cwd" 字段（JSON 字符串）。
+var claudeCwdRe = regexp.MustCompile(`"cwd"\s*:\s*("(?:[^"\\]|\\.)*")`)
+
+// activeClaudeSessions 读 ~/.claude/sessions 下的 *.json，返回 PID 仍存活的会话 ID 集合。
+// 目录不存在或文件读不了时返回空集合 / 跳过该文件。
+func activeClaudeSessions(env *Env) map[string]bool {
+	active := map[string]bool{}
+	dir := env.expand("~/.claude/sessions")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return active
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var s struct {
+			SessionID string `json:"sessionId"`
+			PID       int    `json:"pid"`
+		}
+		if err := json.Unmarshal(data, &s); err != nil || s.SessionID == "" {
+			continue
+		}
+		if pidAlive(env, s.PID) {
+			active[s.SessionID] = true
+		}
+	}
+	return active
+}
+
+// claudeProjectPath 读文件开头 64 KiB，取第一个 "cwd" 字段的字符串值；失败返回空。
+func claudeProjectPath(p string) string {
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return ""
+	}
+	m := claudeCwdRe.FindSubmatch(data)
+	if len(m) < 2 {
+		return ""
+	}
+	var cwd string
+	if err := json.Unmarshal(m[1], &cwd); err != nil {
+		return ""
+	}
+	return cwd
+}
+
+// claudeHistory 列出 ~/.claude/projects 下的 Claude Code 会话文件（<uuid>.jsonl）；
+// 旁边有同名会话目录时一并带上（Extra），正在运行的会话跳过。
+func claudeHistory(ctx context.Context, env *Env) ([]Candidate, error) {
+	projectsDir := filepath.Clean(env.expand("~/.claude/projects"))
+	projectEntries, err := os.ReadDir(projectsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	active := activeClaudeSessions(env)
+	var out []Candidate
+	for _, pe := range projectEntries {
+		projectDir := filepath.Join(projectsDir, pe.Name())
+		info, err := os.Lstat(projectDir)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue // symlink、普通文件跳过
+		}
+		entries, err := os.ReadDir(projectDir) // 按文件名排序
+		if err != nil {
+			continue
+		}
+		type session struct {
+			id   string
+			path string
+			info os.FileInfo
+		}
+		var sessions []session
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			id, ok := strings.CutSuffix(e.Name(), ".jsonl")
+			if !ok || !uuidRe.MatchString(id) {
+				continue
+			}
+			p := filepath.Join(projectDir, e.Name())
+			fi, err := os.Lstat(p)
+			if err != nil || !fi.Mode().IsRegular() {
+				continue // symlink、非普通文件跳过
+			}
+			if validatePath(p, env, true) != nil {
+				continue
+			}
+			sessions = append(sessions, session{id: id, path: p, info: fi})
+		}
+		// 项目名按目录算一次：取按文件名排序后第一个带 cwd 的会话文件，都没有就用目录名。
+		project := ""
+		for _, s := range sessions {
+			if cwd := claudeProjectPath(s.path); cwd != "" {
+				project = cwd
+				break
+			}
+		}
+		if project == "" {
+			project = pe.Name()
+		}
+		for _, s := range sessions {
+			if active[s.id] {
+				continue
+			}
+			c := Candidate{
+				Path:    s.path,
+				Target:  Whole,
+				Confirm: true,
+				Title:   s.info.ModTime().Local().Format(i18n.T("1月2日 15:04")),
+				Group:   i18n.Tf("Claude Code · %s", project),
+				Note:    i18n.T("移到废纸篓后可以从废纸篓找回"),
+			}
+			dir := filepath.Join(projectDir, s.id)
+			if di, err := os.Lstat(dir); err == nil && di.IsDir() && di.Mode()&os.ModeSymlink == 0 && validatePath(dir, env, true) == nil {
+				c.Extra = []string{dir}
+			}
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
