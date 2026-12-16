@@ -70,11 +70,14 @@ type Shell struct {
 	active  int
 	runners []*task.Runner
 
-	win       *mygo.Window
+	win       *mygo.Window // 主窗口；关窗即销毁，没有窗口时为 nil
 	visible   bool         // 主窗口显示着
 	fly       *mygo.Window // 菜单栏面板
 	tray      *mygo.Tray
 	noMenuBar bool // 菜单栏图标没建成，退回「关窗即退出」
+
+	// mainThread 把后台结果排到主线程；有主窗口时优先用窗口的 Update（默认 mygo.RunOnMain，测试可替换）。
+	mainThread func(func())
 
 	settings     Settings
 	settingsOpen bool
@@ -90,7 +93,7 @@ type Shell struct {
 
 // newShell 创建外壳并初始化所有模块；post 把函数排到主线程（窗口里是 win.Update，测试里是队列）。
 func newShell(opts Options, post func(func())) *Shell {
-	s := &Shell{opts: opts}
+	s := &Shell{opts: opts, mainThread: mygo.RunOnMain}
 	for i, m := range opts.Modules {
 		r := task.NewRunner(post)
 		s.runners = append(s.runners, r)
@@ -273,6 +276,15 @@ func (s *Shell) startMenuBar(quitting *bool) error {
 func (s *Shell) showPanel() {
 	s.fly.SetAnchor(mygo.Rectangle{})
 	s.fly.Show()
+}
+
+// post 把后台结果排到主线程：主窗口在就随窗口刷新，窗口已销毁时直接派发（提醒等仍要更新菜单栏）。
+func (s *Shell) post(fn func()) {
+	if w := s.win; w != nil && !w.IsDestroyed() {
+		w.Update(fn)
+		return
+	}
+	s.mainThread(fn)
 }
 
 // hideMain 把主窗口藏起来（关窗时），并隐藏 Dock 图标；当前模块停掉只在可见时才跑的东西。
