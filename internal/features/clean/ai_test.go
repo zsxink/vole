@@ -259,6 +259,94 @@ func TestAIQuickSelectChips(t *testing.T) {
 	}
 }
 
+func TestAIConfirmDialogAndDone(t *testing.T) {
+	be := &fakeBackend{res: fakeResult(), aiRes: aiResult()}
+	h := newHarness(t, be)
+	enterAI(h)
+
+	h.click("清理 · 2.41 GB")
+	h.want(
+		"清理 5 项？",
+		"将释放约 2.41 GB",
+		"永久删除 3 项（13.5 MB）：都是可以重新生成的缓存，不进废纸篓，删除后无法恢复。",
+		"移到废纸篓 2 项（2.40 GB）：旧版本，需要时可以从废纸篓找回。",
+		"清理时相关 app 如果正在运行，会自动跳过；过程中可以取消，当前这一项做完就停。",
+		"取消",
+		"确认清理",
+	)
+	if !h.m.confirm {
+		t.Fatal("点清理应打开确认框")
+	}
+	h.click("取消")
+	if h.m.confirm || len(h.runs()) != 0 {
+		t.Fatalf("取消后应关闭确认框且不开始清理：confirm=%v runs=%d", h.m.confirm, len(h.runs()))
+	}
+
+	h.click("清理 · 2.41 GB")
+	h.click("确认清理")
+	h.drain(150 * time.Millisecond)
+	if h.m.phase != phaseDone || len(h.runs()) != 1 {
+		t.Fatalf("确认后应清理完成：phase=%v runs=%d", h.m.phase, len(h.runs()))
+	}
+	wantIDs := map[string]bool{
+		"ai.claude.versions:~/.local/share/claude/versions/2.1.337": true,
+		"ai.claude.versions:~/.local/share/claude/versions/2.1.345": true,
+		"ai.codex:~/Library/Caches/Codex/Default/Cache":             true,
+		"ai.codex.tmp:~/.codex/.tmp/plugins":                        true,
+		"ai.codex.tmp:~/.codex/.tmp/tmp-1":                          true,
+	}
+	got := h.runs()[0]
+	if len(got) != len(wantIDs) {
+		t.Fatalf("清理清单应有 %d 项：%s", len(wantIDs), ids(got))
+	}
+	for _, it := range got {
+		if !wantIDs[it.ID] {
+			t.Fatalf("清理清单里不应有 %s", it.ID)
+		}
+	}
+	h.want("已释放 2.41 GB", "清理了 5 项", "完成")
+	h.click("完成")
+	if h.m.phase != phaseHome || h.m.aiRes != nil || len(h.m.aiSel) != 0 || h.m.aiChip != 0 || h.m.FullPage() {
+		t.Fatalf("完成后应回到首屏并清空 AI 状态：phase=%v aiRes=%v aiSel=%d aiChip=%d full=%v",
+			h.m.phase, h.m.aiRes, len(h.m.aiSel), h.m.aiChip, h.m.FullPage())
+	}
+
+	// 全移到废纸篓的确认框
+	enterAI(h)
+	h.click("清空")
+	h.click("30 天前")
+	h.want("已选 3 项", "移到废纸篓 · 60.0 MB")
+	h.click("移到废纸篓 · 60.0 MB")
+	h.want(
+		"移到废纸篓 3 项？",
+		"将释放约 60.0 MB",
+		"移到废纸篓 3 项（60.0 MB）：对话历史，需要时可以从废纸篓找回。",
+	)
+	if !h.m.confirm {
+		t.Fatal("点移到废纸篓应打开确认框")
+	}
+	h.click("取消")
+	if h.m.confirm {
+		t.Fatal("取消后应关闭确认框")
+	}
+
+	// 混合 + Worktree + 「旧版本和对话历史」
+	h.click("推荐")
+	h.click("30 天前")
+	h.click("勾选 fix-login")
+	h.want("已选 9 项")
+	h.click("清理 · 2.48 GB")
+	h.want(
+		"清理 9 项？",
+		"将释放约 2.48 GB",
+		"永久删除 3 项（13.5 MB）：都是可以重新生成的缓存，不进废纸篓，删除后无法恢复。",
+		"移到废纸篓 5 项（2.46 GB）：旧版本和对话历史，需要时可以从废纸篓找回。",
+		"移除 1 个 Worktree（8.00 MB）：用 git worktree remove 移除干净的工作树，分支保留。",
+		"确认清理",
+	)
+	h.click("取消")
+}
+
 func TestHistoryOlderThan(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.Local)
 	it := core.Item{}

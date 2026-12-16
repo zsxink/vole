@@ -689,4 +689,10 @@ var en = map[string]string{
 	"使用中":          "In use",
 	"清理 · ":        "Clean · ",
 	"移到废纸篓 · ":     "Move to Trash · ",
+	"清理 %d 项？":     "Clean %d items?",
+	"移到废纸篓 %d 项？":  "Move %d items to the Trash?",
+	"移到废纸篓 %d 项（%s）：%s，需要时可以从废纸篓找回。": "Move %d items (%s) to the Trash: %s; you can recover them from the Trash if needed.",
+	"旧版本和对话历史": "old versions and conversation history",
+	"移除 %d 个 Worktree（%s）：用 git worktree remove 移除干净的工作树，分支保留。": "Remove %d worktrees (%s): use git worktree remove to remove clean worktrees; branches are kept.",
+	"确认清理": "Confirm clean",
 }

@@ -365,6 +365,9 @@ type runEvent struct {
 // startRun 在用户确认后开始清理勾选的项。
 func (m *Module) startRun() {
 	plan := m.selected()
+	if m.phase == phaseAIResults {
+		plan = m.aiSelected()
+	}
 	if len(plan) == 0 {
 		return
 	}
@@ -404,6 +407,7 @@ func (m *Module) cancelRun() {
 // finish 从完成页回到首屏。
 func (m *Module) finish() {
 	m.phase, m.res, m.report, m.plan = phaseHome, nil, nil, nil
+	m.aiRes, m.aiSel, m.aiOpen, m.aiChip, m.confirm = nil, map[string]bool{}, map[string]bool{}, 0, false
 	m.refreshLast()
 }
 

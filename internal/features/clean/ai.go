@@ -567,6 +567,78 @@ func (m *Module) aiResultsView(c *ui.Context, t kit.Theme) {
 			})
 			m.aiBottomBar(c, t)
 		})
+		if m.confirm {
+			m.aiConfirmDialog(c, t)
+		}
+	})
+}
+
+// aiConfirmDialog 是 AI 页的确认框：写明多少项、多少空间，哪些永久删除、哪些移到废纸篓、哪些移除 Worktree。
+func (m *Module) aiConfirmDialog(c *ui.Context, t kit.Theme) {
+	sel := m.aiSelected()
+	var perm, trash, cmds []core.Item
+	for _, it := range sel {
+		switch {
+		case len(it.Command) > 0:
+			cmds = append(cmds, it)
+		case it.Disposal == core.ToTrash:
+			trash = append(trash, it)
+		default:
+			perm = append(perm, it)
+		}
+	}
+	title := i18n.Tf("清理 %d 项？", len(sel))
+	primary := i18n.T("确认清理")
+	if len(perm) == 0 && len(cmds) == 0 {
+		title = i18n.Tf("移到废纸篓 %d 项？", len(sel))
+		primary = i18n.T("移到废纸篓")
+	}
+	ui.Box(c.Key("confirm")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
+		// 遮罩：点遮罩等于取消
+		ui.ButtonBase(c.Key("scrim")).Label(i18n.T("取消清理")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+			Background(ui.RGBA(0, 0, 0, 0.55)).OnClick(func() { m.confirm = false })
+		// 对话框也脱离文档流，才会叠在（绝对定位的）遮罩上面
+		ui.Column(c.Key("dialog")).Attach(ui.AnchorCenter, ui.AnchorCenter).Width(460).Padding(26, 28).Gap(14).Radius(18).Background(ui.Hex("#1d2333")).
+			Border(1, ui.RGBA(255, 255, 255, 0.08)).Shadow(0, 20, 60, 0, ui.RGBA(0, 0, 0, 0.5)).Children(func() {
+			ui.Text(c, title).FontSize(kit.TextLargeTitle).FontWeight(kit.WeightSemibold).SingleLine()
+			ui.Text(c, i18n.T("将释放约 ")+kit.HumanSize(sizeOf(sel))).Font(kit.Mono).FontSize(kit.TextTitle).TextColor(blue).SingleLine()
+			line := func(text string, color ui.Color) {
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
+					ui.Text(c, "•").FontSize(kit.TextBody).TextColor(color).Shrink(0)
+					ui.Text(c, text).FontSize(kit.TextBody).TextColor(color).Grow(1).MinWidth(0)
+				})
+			}
+			ui.Column(c).FillWidth().Gap(8).Margin(4, 0, 6, 0).Children(func() {
+				if len(perm) > 0 {
+					line(i18n.Tf("永久删除 %d 项（%s）：都是可以重新生成的缓存，不进废纸篓，删除后无法恢复。", len(perm), kit.HumanSize(sizeOf(perm))), t.Text)
+				}
+				if len(trash) > 0 {
+					hasOld, hasHist := false, false
+					for _, it := range trash {
+						if it.RuleID == "ai.claude.versions" {
+							hasOld = true
+						} else {
+							hasHist = true
+						}
+					}
+					what := i18n.T("对话历史")
+					if hasOld && hasHist {
+						what = i18n.T("旧版本和对话历史")
+					} else if hasOld {
+						what = i18n.T("旧版本")
+					}
+					line(i18n.Tf("移到废纸篓 %d 项（%s）：%s，需要时可以从废纸篓找回。", len(trash), kit.HumanSize(sizeOf(trash)), what), t.Muted)
+				}
+				if len(cmds) > 0 {
+					line(i18n.Tf("移除 %d 个 Worktree（%s）：用 git worktree remove 移除干净的工作树，分支保留。", len(cmds), kit.HumanSize(sizeOf(cmds))), t.Muted)
+				}
+				line(i18n.T("清理时相关 app 如果正在运行，会自动跳过；过程中可以取消，当前这一项做完就停。"), t.Muted)
+			})
+			ui.Row(c).FillWidth().Gap(10).Justify(ui.End).Children(func() {
+				kit.PillButton(c.Key("no"), t, i18n.T("取消"), false).OnClick(func() { m.confirm = false })
+				kit.PillButton(c.Key("yes"), t, primary, true).Label(primary).OnClick(m.startRun)
+			})
+		})
 	})
 }
 
