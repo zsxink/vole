@@ -200,7 +200,7 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 			}
 		}
 		if err := MoveToTrash(work, env, it.Path); err != nil {
-			return failed(work, it, err)
+			return Outcome{Item: it, Status: StatusFailed, Reason: reasonOf(err)}
 		}
 		return Outcome{Item: it, Status: StatusDone, Reason: i18n.T("已移到废纸篓")}
 	case it.Target == Whole:
@@ -315,7 +315,11 @@ func extraPaths(extra []ExtraPath) []string {
 }
 
 func failed(ctx context.Context, it Item, err error) Outcome {
-	after, _ := diskUsage(ctx, it.Path)
+	var after int64
+	for _, p := range append([]string{it.Path}, extraPaths(it.Extra)...) {
+		n, _ := diskUsage(ctx, p)
+		after += n
+	}
 	return Outcome{Item: it, Status: StatusFailed, Reason: reasonOf(err), Freed: max(it.Size-after, 0)}
 }
 

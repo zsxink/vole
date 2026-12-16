@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vole/internal/core/fsops"
 )
 
 func scanAITools(t *testing.T, f *fakeEnv) *ScanResult {
@@ -520,6 +522,111 @@ func TestScanExtraAndModTime(t *testing.T) {
 	if it2.Size != mainSize2 {
 		t.Errorf("Size = %d，want 仅主路径 %d", it2.Size, mainSize2)
 	}
+}
+
+func TestRunExtraFailureFreed(t *testing.T) {
+	// scanItem 用 Custom 规则扫出一个带附加路径的 Whole 项（Extra/Size/Ident 都是真实值）。
+	scanItem := func(t *testing.T, f *fakeEnv, main, extra string) Item {
+		t.Helper()
+		rule := Rule{
+			ID: "test.extra", Title: "t", Disposal: Permanent, Target: Whole,
+			Custom: func(ctx context.Context, env *Env) ([]Candidate, error) {
+				return []Candidate{{Path: main, Target: Whole, Extra: []string{extra}, Confirm: true}}, nil
+			},
+		}
+		cat := scanCategory(context.Background(), f.Env, CategoryDef{ID: CatAI, Title: "t", Rules: []Rule{rule}}, nil, nil)
+		if len(cat.Items) != 1 {
+			t.Fatalf("应返回 1 项，实际 %d：%+v", len(cat.Items), cat.Items)
+		}
+		it := cat.Items[0]
+		it.RuleID = "ai.claude.cache" // 注册表里没有 test.extra；用一条无守卫、无 Custom 的已注册规则复核
+		return it
+	}
+	runOneItem := func(t *testing.T, f *fakeEnv, it Item) Outcome {
+		t.Helper()
+		eligible := map[string]map[string]Candidate{
+			it.RuleID: {it.Path: {Path: it.Path, Target: it.Target, Extra: extraPaths(it.Extra)}},
+		}
+		return runOne(context.Background(), f.Env, it, false, eligible)
+	}
+
+	t.Run("main removal fails", func(t *testing.T) {
+		f := newFakeEnv(t)
+		main := filepath.Join(f.Home, "extra-a", "main")
+		if err := os.MkdirAll(filepath.Join(main, "locked"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(main, "locked", "f"), make([]byte, 4096), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		extra := filepath.Join(f.Home, "extra-a", "extra")
+		if err := os.MkdirAll(extra, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(extra, "g"), make([]byte, 4096), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		locked := filepath.Join(main, "locked")
+		if err := os.Chmod(locked, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		old := fsops.CurrentUID
+		fsops.CurrentUID = func() int { return os.Getuid() + 1 }
+		t.Cleanup(func() { fsops.CurrentUID = old; _ = os.Chmod(locked, 0o755) })
+
+		it := scanItem(t, f, main, extra)
+		o := runOneItem(t, f, it)
+		if o.Status != StatusFailed || o.Freed != 0 {
+			t.Fatalf("主路径删除失败应 Failed 且 Freed=0：%+v（Size=%d）", o, it.Size)
+		}
+		if !exists(main) || !exists(extra) {
+			t.Fatal("失败时主路径和附加路径都应还在")
+		}
+	})
+
+	t.Run("extra removal fails", func(t *testing.T) {
+		f := newFakeEnv(t)
+		main := filepath.Join(f.Home, "extra-b", "main")
+		if err := os.MkdirAll(main, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(main, "f"), make([]byte, 4096), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		extra := filepath.Join(f.Home, "extra-b", "extra")
+		if err := os.MkdirAll(filepath.Join(extra, "locked"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(extra, "locked", "g"), make([]byte, 4096), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		locked := filepath.Join(extra, "locked")
+		if err := os.Chmod(locked, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		old := fsops.CurrentUID
+		fsops.CurrentUID = func() int { return os.Getuid() + 1 }
+		t.Cleanup(func() { fsops.CurrentUID = old; _ = os.Chmod(locked, 0o755) })
+
+		it := scanItem(t, f, main, extra)
+		mainSize, err := diskUsage(context.Background(), main)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := runOneItem(t, f, it)
+		if o.Status != StatusFailed {
+			t.Fatalf("附加路径删除失败应 Failed：%+v", o)
+		}
+		if o.Freed != mainSize || o.Freed >= it.Size {
+			t.Fatalf("Freed = %d，want 主路径大小 %d（总大小 %d）", o.Freed, mainSize, it.Size)
+		}
+		if exists(main) {
+			t.Fatal("主路径应已删除")
+		}
+		if !exists(extra) {
+			t.Fatal("删除失败的附加路径应还在")
+		}
+	})
 }
 
 func TestProjectRootsDefault(t *testing.T) {
