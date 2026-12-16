@@ -412,6 +412,21 @@ func noOpenFiles(ctx context.Context, env *Env, path string) string {
 	return ""
 }
 
+// noOpenFile 用 lsof 检查单个文件有没有被进程打开（+D 只能用于目录）。
+func noOpenFile(ctx context.Context, env *Env, path string) string {
+	qctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := env.Run(qctx, "/usr/sbin/lsof", "-t", "--", path)
+	if len(strings.TrimSpace(string(out))) > 0 {
+		return i18n.T("有程序正在使用这些文件")
+	}
+	var ee interface{ ExitCode() int }
+	if err != nil && !(errors.As(err, &ee) && ee.ExitCode() == 1) {
+		return i18n.T("无法确认是否有程序正在使用这些文件")
+	}
+	return ""
+}
+
 // obsoleteExtensions：VS Code / Cursor 在扩展目录的 .obsolete（JSON）里记下更新后过时的扩展目录名，值为 true 的才算
 // （Mole app_caches.sh:589）。每个目录是一项，按编辑器分组。
 func obsoleteExtensions(ctx context.Context, env *Env) ([]Candidate, error) {

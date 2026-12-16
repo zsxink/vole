@@ -119,11 +119,18 @@ func measure(ctx context.Context, env *Env, r *Rule, c Candidate, blocked block,
 	if err != nil {
 		return Item{}, false, ""
 	}
+	idPart := env.pretty(c.Path)
+	if c.Key != "" {
+		idPart = c.Key
+	}
 	item := Item{
-		ID: r.ID + ":" + env.pretty(c.Path), RuleID: r.ID, Category: r.Category, Title: c.Title, Group: r.Group,
-		Path: c.Path, Target: c.Target, Default: r.Default, Disposal: r.Disposal,
+		ID: r.ID + ":" + idPart, RuleID: r.ID, Category: r.Category, Title: c.Title, Group: r.Group,
+		Path: c.Path, Key: c.Key, Target: c.Target, Default: r.Default, Disposal: r.Disposal,
 		Command: c.Command, Note: r.Note, Blocked: blocked.reason, Block: blocked.kind, BlockApp: blocked.app, Ident: id,
 		ModTime: info.ModTime(), NeedsAdmin: c.NeedsAdmin, LaunchLabel: c.LaunchLabel, PackageID: c.PackageID,
+	}
+	if !c.ModTime.IsZero() {
+		item.ModTime = c.ModTime
 	}
 	if c.Group != "" {
 		item.Group = c.Group
@@ -166,6 +173,10 @@ func measure(ctx context.Context, env *Env, r *Rule, c Candidate, blocked block,
 			item.Size = n
 			return item, n > 0, ""
 		}
+	}
+	if c.Size > 0 {
+		item.Size = c.Size
+		return item, true, ""
 	}
 	size, err := diskUsage(ctx, c.Path)
 	item.Size = size

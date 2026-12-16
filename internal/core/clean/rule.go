@@ -102,6 +102,8 @@ type Rule struct {
 
 	Tool   *Tool
 	Custom func(ctx context.Context, env *Env) ([]Candidate, error)
+	// Delete：非 nil 时不用按路径删除 / Command，改由它在删前复核与 dry-run 之后执行（如删数据库记录）
+	Delete func(ctx context.Context, env *Env, it Item) Outcome
 }
 
 // BlockKind 是不能清理的原因类型。
@@ -142,6 +144,9 @@ type Candidate struct {
 	NeedsAdmin  bool
 	LaunchLabel string
 	PackageID   string
+	Key         string    // 可选：规则内唯一键；空 = 用 Path
+	Size        int64     // 非 0：直接用作项大小（不再统计路径和 Extra）
+	ModTime     time.Time // 非零：覆盖项的修改时间
 }
 
 // Identity 是扫描时记下的身份（定义在 core/fsops）。
@@ -160,6 +165,7 @@ type Item struct {
 	Category string
 	Title    string
 	Path     string
+	Key      string // 规则内唯一键（如数据库会话）；空 = 用 Path
 	Target   Target
 	Size     int64 // 字节（占用块数 × 512，同 du）；工具命令项是缓存目录当前大小，实际释放可能更少
 	Default  bool

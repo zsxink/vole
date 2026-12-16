@@ -714,4 +714,11 @@ var en = map[string]string{
 	"系统级项清理时会弹一次管理员密码框；部分项会停止后台服务并注销安装包记录。":                              "System-level items will ask for an administrator password once; some will stop background services and unregister package receipts.",
 	"这个目录受 macOS 保护，需要完全磁盘访问才能移走。到「系统设置 › 隐私与安全性 › 完全磁盘访问」里打开 Vole 后重试。": "This folder is protected by macOS; Full Disk Access is required to move it. Turn on Vole in System Settings › Privacy & Security › Full Disk Access, then try again.",
 	"需要完全磁盘访问才能移走受保护的数据容器。":                                              "Full Disk Access is required to move protected app data containers.",
+	"OpenCode 对话历史": "OpenCode conversation history",
+	"从数据库删除并压缩数据库，删除后无法恢复": "Deleted from the database and compacted; can't be recovered",
+	"还有子会话":        "Has child sessions",
+	"扫描后会话有更新":     "Session changed after scan",
+	"没有找到 sqlite3": "sqlite3 not found",
+	"无法读取对话数据库：":   "Can't read conversation database: ",
+	"会话编号不合法":      "Invalid session ID",
 }

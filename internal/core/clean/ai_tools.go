@@ -65,6 +65,11 @@ func aiToolRules() []Rule {
 			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
 		},
 		Rule{
+			ID: "ai.history.opencode", Title: i18n.T("OpenCode 对话历史"), Disposal: Permanent, Custom: opencodeHistory,
+			Guard: []string{"opencode", "opencode2", "OpenCode"}, PreDelete: noOpenFile, Delete: opencodeDelete,
+			Note: i18n.T("从数据库删除并压缩数据库，删除后无法恢复"),
+		},
+		Rule{
 			ID: "ai.worktrees", Title: i18n.T("Worktree"), Custom: worktreeCandidates, PreDelete: noOpenFiles,
 			Note: i18n.T("只移除干净的工作树，分支会保留。"),
 		},

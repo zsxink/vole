@@ -93,6 +93,14 @@ func Run(ctx context.Context, env *Env, items []Item, opts RunOptions) *RunRepor
 
 func workOf(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
 
+// candidateKey 是候选在规则内的唯一键：有 Key 用 Key，否则用 Path。
+func candidateKey(c Candidate) string {
+	if c.Key != "" {
+		return c.Key
+	}
+	return c.Path
+}
+
 func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[string]map[string]Candidate) Outcome {
 	skip := func(reason string) Outcome { return Outcome{Item: it, Status: StatusSkipped, Reason: reason} }
 	rule, ok := ruleByID(it.RuleID)
@@ -113,21 +121,28 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 		}
 		cands = map[string]Candidate{}
 		for _, c := range list {
-			cands[c.Path] = c
+			cands[candidateKey(c)] = c
 		}
 		if rule.Custom == nil {
 			eligible[rule.ID] = cands
 		}
 	}
-	c, ok := cands[it.Path]
+	key := it.Path
+	if it.Key != "" {
+		key = it.Key
+	}
+	c, ok := cands[key]
 	if !ok {
 		return skip(i18n.T("不再符合规则（可能已被删除或已经变化）"))
 	}
 	if c.Blocked != "" {
 		return skip(c.Blocked)
 	}
-	if c.Target != it.Target || !slices.Equal(c.Command, it.Command) {
+	if c.Target != it.Target || !slices.Equal(c.Command, it.Command) || c.Key != it.Key {
 		return skip(i18n.T("清理方式和扫描时不一致"))
+	}
+	if !c.ModTime.IsZero() && !it.ModTime.IsZero() && !c.ModTime.Equal(it.ModTime) {
+		return skip(i18n.T("扫描后会话有更新"))
 	}
 	if !slices.Equal(c.Extra, extraPaths(it.Extra)) {
 		return skip(i18n.T("清理方式和扫描时不一致"))
@@ -220,6 +235,12 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 			reason += i18n.T("（目录里的全部内容，保留目录本身）")
 		}
 		return Outcome{Item: it, Status: StatusWould, Reason: reason}
+	}
+
+	if rule.Delete != nil {
+		o := rule.Delete(workOf(ctx), env, it)
+		o.Item = it
+		return o
 	}
 
 	// 当前这一项一旦开始就做完，不响应取消（取消在项与项之间生效）
