@@ -138,7 +138,7 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 	if c.Blocked != "" {
 		return skip(c.Blocked)
 	}
-	if c.Target != it.Target || !slices.Equal(c.Command, it.Command) || c.Key != it.Key {
+	if c.Target != it.Target || !slices.Equal(c.Command, it.Command) || c.Key != it.Key || c.Path != it.Path {
 		return skip(i18n.T("清理方式和扫描时不一致"))
 	}
 	if !c.ModTime.IsZero() && !it.ModTime.IsZero() && !c.ModTime.Equal(it.ModTime) {

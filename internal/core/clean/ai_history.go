@@ -61,7 +61,7 @@ func opencodeHistory(ctx context.Context, env *Env) ([]Candidate, error) {
 	if err != nil {
 		return nil, errors.New(i18n.T("没有找到 sqlite3"))
 	}
-	out, err := env.Run(ctx, sqlite, "-json", "-cmd", ".timeout 5000", dbPath, opencodeListSQL)
+	out, err := env.Run(ctx, sqlite, "-json", "-cmd", ".bail on", "-cmd", ".timeout 5000", dbPath, opencodeListSQL)
 	if err != nil {
 		return nil, errors.New(i18n.T("无法读取对话数据库：") + err.Error())
 	}
@@ -117,17 +117,24 @@ func opencodeDelete(ctx context.Context, env *Env, it Item) Outcome {
 	before := regularFileSize(it.Path) + regularFileSize(it.Path+"-wal")
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	_, err = env.Run(ctx, sqlite, "-cmd", ".bail on", "-cmd", ".timeout 5000", it.Path, opencodeDeleteSQL(id))
+	_, err = env.Run(ctx, sqlite, "-cmd", ".bail on", "-cmd", ".timeout 5000", it.Path, opencodeDeleteTxSQL(id))
+	if err != nil {
+		after := regularFileSize(it.Path) + regularFileSize(it.Path+"-wal")
+		return Outcome{Status: StatusFailed, Reason: i18n.T("命令失败：") + err.Error(), Freed: max(before-after, 0)}
+	}
+	_, err = env.Run(ctx, sqlite, "-cmd", ".bail on", "-cmd", ".timeout 5000", it.Path, opencodeCompactSQL)
 	after := regularFileSize(it.Path) + regularFileSize(it.Path+"-wal")
 	freed := max(before-after, 0)
 	if err != nil {
-		return Outcome{Status: StatusFailed, Reason: i18n.T("命令失败：") + err.Error(), Freed: freed}
+		return Outcome{Status: StatusDone, Reason: i18n.T("已删除，但压缩数据库失败：") + err.Error(), Freed: freed}
 	}
 	return Outcome{Status: StatusDone, Freed: freed}
 }
 
-// opencodeDeleteSQL 生成删除会话及其非级联关联行的 SQL。
-func opencodeDeleteSQL(id string) string {
+const opencodeCompactSQL = "PRAGMA wal_checkpoint(TRUNCATE);\nVACUUM;\nPRAGMA wal_checkpoint(TRUNCATE);\n"
+
+// opencodeDeleteTxSQL 生成删除会话及其非级联关联行的 SQL（只含事务，压缩数据库另起一次调用）。
+func opencodeDeleteTxSQL(id string) string {
 	escaped := strings.ReplaceAll(id, "'", "''")
 	return fmt.Sprintf(`
 PRAGMA foreign_keys=ON;
@@ -139,9 +146,6 @@ DELETE FROM blob_v2 WHERE session_id='%[1]s';
 DELETE FROM event_sequence WHERE aggregate_id='%[1]s';
 DELETE FROM session_v2 WHERE id='%[1]s';
 COMMIT;
-PRAGMA wal_checkpoint(TRUNCATE);
-VACUUM;
-PRAGMA wal_checkpoint(TRUNCATE);
 `, escaped)
 }
 

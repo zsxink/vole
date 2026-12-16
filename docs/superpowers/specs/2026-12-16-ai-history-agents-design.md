@@ -45,8 +45,8 @@
 - **数据库规则**：
   - 只对明确知道表结构的数据库执行 SQL；数据库不存在就不列；表 / 列不存在或查询失败时返回错误（类别说明里注明），不列出任何项、不删。
   - 数据库文件本身必须是家目录下的普通文件（不是 symlink），并过 `validatePath`。
-  - 删除前 `PRAGMA foreign_keys=ON`（必须在事务外设置），在 `BEGIN IMMEDIATE` 事务里先删没有 FK 到 `session_v2` 的 session 关联表（`job`、`automation`、`artifact`、`blob_v2`、`event_sequence`），再删 `session_v2`（其余子表靠 `ON DELETE CASCADE`）；`COMMIT` 后 `PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);`。
-  - sqlite3 命令行统一加 `-cmd ".bail on"` 和 `-cmd ".timeout 5000"`，任何语句失败就退出非 0、事务回滚。
+  - 删除前 `PRAGMA foreign_keys=ON`（必须在事务外设置），在 `BEGIN IMMEDIATE` 事务里先删没有 FK 到 `session_v2` 的 session 关联表（`job`、`automation`、`artifact`、`blob_v2`、`event_sequence`），再删 `session_v2`（其余子表靠 `ON DELETE CASCADE`）；`COMMIT` 后另起一次 sqlite3 调用执行 `PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);` 压缩数据库（压缩失败不回滚已提交的删除）。
+  - sqlite3 命令行统一加 `-cmd ".bail on"` 和 `-cmd ".timeout 5000"`，任何语句失败就退出非 0；删除事务里的语句失败会回滚事务。
   - 会话 id 先按形状校验（`^ses_[A-Za-z0-9]+$`）再拼进 SQL，并做单引号转义。
   - `Guard`：OpenCode 相关进程（`opencode`、`opencode2`、`OpenCode`）在运行时整条规则的使用中项被挡住；`PreDelete` 再用 `lsof -t -- <db 文件>` 看数据库文件有没有被别的进程打开，判断不了也跳过。
   - 释放量 = 删除前数据库文件（`opencode.db` + `opencode.db-wal`）大小 − 删除并压缩后的大小（不小于 0）。
@@ -89,7 +89,7 @@
 - 扫描 `opencodeHistory`：
   1. `dbPath = ~/.local/share/opencode/opencode.db`；不存在返回空；不是普通文件 / 是 symlink / `validatePath(dbPath, env, true) != nil` 返回空。
   2. `sqlite3` 用 `env.LookPath("sqlite3")`；找不到返回错误（「没有找到 sqlite3」）。
-  3. 查询（`sqlite3 -json -cmd ".timeout 5000" <db> <SQL>`）：
+  3. 查询（`sqlite3 -json -cmd ".bail on" -cmd ".timeout 5000" <db> <SQL>`）：
      - 从 `session_v2` 取 `id, title, time_updated`，过滤 `time_compacting IS NULL`；
      - 同时算 `has_children`：`EXISTS (SELECT 1 FROM session_v2 c WHERE c.parent_id = s.id OR c.fork_session_id = s.id)`；有子会话 / 分支的会话列出来但 `Blocked: "还有子会话"`、`Block: BlockOther`（保守，不删父会话）；
      - `size` 用会话关联表内容字节数之和估算（`length(CAST(x AS BLOB))`，兼容旧版 SQLite）：`session_message.data`、`session_part.data`、`instruction_entry`（key+value）、`instruction_state`（initial+current）、`session_inbox.payload`、`job`（session_id / child_session_id 的 output+error+recovery+title）、`artifact`（title+entry+url+manifest+receipt）、`blob_v2`（metadata+name+bytes）、`event`（aggregate_id 的 data）、`session_v2` 自身的文本列（title/metadata/summary_diffs/revert/permission/agent/model/directory/path/share_url/fork_boundary/idle_outcome/slug/version）。共享 blob 表不计入（不删）。
@@ -99,10 +99,11 @@
      - `Target: Whole`，`Confirm: true`，`Group: "OpenCode"`，`Disposal: Permanent`（规则级）；
      - `Title`: 会话 `title` 非空用它，否则用 `time_updated` 本地时间格式化（`1月2日 15:04`）；
      - `ModTime: time.UnixMilli(time_updated)`，`Size: 估算字节数`，`Note` 用规则 Note。
-- 删除 `opencodeDelete(ctx, env, it)`：
+- 删除 `opencodeDelete(ctx, env, it)` 分两步执行：
   - 从 `it.Key` 取 `#` 后的 session id，校验 `^ses_[A-Za-z0-9]+$`；不合法返回 Failed。
   - `sqlite3` 找不到返回 Failed（「没有找到 sqlite3」）。
-  - 删除前 `before = 文件大小(opencode.db) + 文件大小(opencode.db-wal)`；执行 SQL（`-cmd ".bail on" -cmd ".timeout 5000"`）：
+  - 删除前 `before = 文件大小(opencode.db) + 文件大小(opencode.db-wal)`。
+  - 第一步：执行删除事务 SQL（`-cmd ".bail on" -cmd ".timeout 5000"`）：
     ```sql
     PRAGMA foreign_keys=ON;
     BEGIN IMMEDIATE;
@@ -113,13 +114,17 @@
     DELETE FROM event_sequence WHERE aggregate_id='<id>';
     DELETE FROM session_v2 WHERE id='<id>';
     COMMIT;
+    ```
+    （`session_message`、`session_part`、`session_inbox`、`instruction_entry`、`instruction_state`、`blob_ref`、`codemode_repl_blob_ref`、`codemode_repl_session` 由 `session_v2` 的 `ON DELETE CASCADE` 级联删除。）
+    失败：事务回滚、会话还在，`after` 同上，返回 `Outcome{Status: Failed, Reason: "命令失败：" + err, Freed: max(before-after, 0)}`。
+  - 第二步：`COMMIT` 后另起一次 sqlite3 调用（同样带 `-cmd ".bail on" -cmd ".timeout 5000"`）执行压缩：
+    ```sql
     PRAGMA wal_checkpoint(TRUNCATE);
     VACUUM;
     PRAGMA wal_checkpoint(TRUNCATE);
     ```
-    （`session_message`、`session_part`、`session_inbox`、`instruction_entry`、`instruction_state`、`blob_ref`、`codemode_repl_blob_ref`、`codemode_repl_session` 由 `session_v2` 的 `ON DELETE CASCADE` 级联删除。）
-  - 成功：`after` 同上，`Outcome{Status: Done, Freed: max(before-after, 0)}`。
-  - 失败：`Outcome{Status: Failed, Reason: "命令失败：" + err, Freed: max(before-after, 0)}`（事务回滚，会话还在）。
+    成功：`after` 同上，返回 `Outcome{Status: Done, Freed: max(before-after, 0)}`。
+    失败：删除已提交、无法回滚，仍返回 `Outcome{Status: Done, Reason: "已删除，但压缩数据库失败：" + err, Freed: max(before-after, 0)}`。
   - 多选会话时逐项删除、逐项 `VACUUM`（本机实测 80 MB 库一次删除 + `VACUUM` 约 0.14 秒）；`VACUUM` 不改数据库文件 inode（已验证），后续项的删前身份比对不受影响。
   - 扫描后会话被更新（`time_updated` 变了）时，`runOne` 的 `ModTime` 比对会跳过它。
 
@@ -150,7 +155,7 @@
 - **确认框**：把选中项分成 `perm`（永久删除的缓存）、`permHist`（永久删除的数据库对话历史：`RuleID` 以 `ai.history.` 开头且 `Disposal != ToTrash` 且没有 `Command`）、`trash`、`cmds`。`permHist` 单独一行：
   `永久删除 %d 项（%s）：对话历史在数据库里，会直接删除并压缩数据库，不进废纸篓，删除后无法恢复。`
   只有 `perm` / `cmds` / `permHist` 都为空时，标题才是「移到废纸篓 N 项？」。
-- **i18n**：新增 `"%s · %s"`（Claude 标题）、`"%s / %s"`、`"已选 %d/%d · %s"`、`"旧会话：文件型的移到废纸篓，数据库里的直接删除"`、`"永久删除 %d 项（%s）：对话历史在数据库里，会直接删除并压缩数据库，不进废纸篓，删除后无法恢复。"`、`"扫描后会话有更新"`、`"没有找到 sqlite3"`、`"无法读取对话数据库："`、`"会话编号不合法"`、`"还有子会话"`、`"从数据库删除并压缩数据库，删除后无法恢复"`、`"OpenCode 对话历史"`、`"Gemini CLI 对话历史"`、`"Qwen Code 对话历史"`、`"GitHub Copilot 对话历史"`；删除不再使用的 `"Claude Code · %s"`、`"Codex · %s"`。
+- **i18n**：新增 `"%s · %s"`（Claude 标题）、`"%s / %s"`、`"已选 %d/%d · %s"`、`"旧会话：文件型的移到废纸篓，数据库里的直接删除"`、`"永久删除 %d 项（%s）：对话历史在数据库里，会直接删除并压缩数据库，不进废纸篓，删除后无法恢复。"`、`"扫描后会话有更新"`、`"没有找到 sqlite3"`、`"无法读取对话数据库："`、`"会话编号不合法"`、`"已删除，但压缩数据库失败："`、`"还有子会话"`、`"从数据库删除并压缩数据库，删除后无法恢复"`、`"OpenCode 对话历史"`、`"Gemini CLI 对话历史"`、`"Qwen Code 对话历史"`、`"GitHub Copilot 对话历史"`；删除不再使用的 `"Claude Code · %s"`、`"Codex · %s"`。
 
 ## 测试
 

@@ -741,3 +741,18 @@ func TestAISelectionControls(t *testing.T) {
 	}
 	h.want("清理 · 8.00 MB")
 }
+
+func TestAISectionSelectedSizesAllSections(t *testing.T) {
+	be := &fakeBackend{res: fakeResult(), aiRes: aiResult()}
+	h := newHarness(t, be)
+	enterAI(h)
+	h.click("清空")
+	h.click("展开 缓存和临时文件")
+	h.click("勾选 Codex 网页缓存")
+	h.want("10.0 MB / 2.41 GB", "已选 1/5 · 10.0 MB")
+	h.click("勾选 fix-login")
+	h.want("8.00 MB")
+	if h.tt.HasText("8.00 MB / 8.00 MB") {
+		t.Fatal("Worktree 选中大小等于总大小时不应显示「8.00 MB / 8.00 MB」")
+	}
+}

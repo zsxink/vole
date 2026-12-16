@@ -4,6 +4,7 @@ package clean
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -526,6 +527,37 @@ func TestOpenCodeHistoryDelete(t *testing.T) {
 		}
 		if n := countRows(t, f, "SELECT COUNT(*) FROM session_message WHERE session_id='ses_bbb222';"); n != 1 {
 			t.Errorf("回滚后 ses_bbb222 的消息应还在：%d", n)
+		}
+	})
+
+	t.Run("compaction failure still reports done", func(t *testing.T) {
+		f, _ := newSQLiteEnv(t)
+		createOpenCodeDB(t, f)
+		res := scanAITools(t, f)
+		it := findOpenCodeItem(t, res, "ses_bbb222")
+		orig := f.runFn
+		f.runFn = func(name string, args []string) ([]byte, error) {
+			if filepath.Base(name) == "sqlite3" && len(args) > 0 && strings.Contains(args[len(args)-1], "VACUUM") {
+				return nil, errors.New("vacuum failed")
+			}
+			return orig(name, args)
+		}
+		rep := Run(context.Background(), f.Env, []Item{it}, RunOptions{})
+		if len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusDone {
+			t.Fatalf("Run 结果 = %+v，want StatusDone", rep.Outcomes)
+		}
+		o := rep.Outcomes[0]
+		if reason := o.Reason; !strings.HasPrefix(reason, "已删除，但压缩数据库失败：") {
+			t.Errorf("Reason = %q，应以「已删除，但压缩数据库失败：」开头", reason)
+		}
+		if o.Freed < 0 {
+			t.Errorf("Freed = %d，应不小于 0", o.Freed)
+		}
+		if n := countRows(t, f, "SELECT COUNT(*) FROM session_v2 WHERE id='ses_bbb222';"); n != 0 {
+			t.Errorf("ses_bbb222 应已删除：%d", n)
+		}
+		if n := countRows(t, f, "SELECT COUNT(*) FROM session_v2 WHERE id='ses_aaa111';"); n != 1 {
+			t.Errorf("ses_aaa111 应还在：%d", n)
 		}
 	})
 
