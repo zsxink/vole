@@ -139,7 +139,7 @@
   - **Pi**（规则 `ai.history.pi`，Group `Pi`）：扫描 `~/.pi/agent/sessions/<project>/` 下匹配 `^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[A-Za-z0-9._-]+\.jsonl$` 的普通文件（非 symlink、过 `validatePath`；本机有一个非 UUID 后缀的 `review-361-*.jsonl` 也匹配）。标题用 mtime 格式化加文件开头读到的 `cwd`（`<时间> · <cwd>`，读不到 cwd 时只用时间）；`ModTime` 用文件 mtime；没有配套目录或锁文件。
   - **OMP**（规则 `ai.history.omp`，Group `OMP`）：扫描 `~/.omp/agent/sessions/<project>/` 下同样文件名模式的普通文件。锁文件 `<project>/.<文件名>.lock.os` 的 flock 被持有时跳过。标题优先取第一行 `{"type":"title","title":"..."}` 的非空标题（≤256 字符），否则回退到 `<时间> · <cwd>` 或时间。同 stem（去掉 `.jsonl`）的真实配套目录作为 `Extra` 一起移走（非 symlink、过 `validatePath`）。`ModTime` 固定用主会话文件 mtime（`measure` 在候选自带 `ModTime` 时不再让 `Extra` 的 mtime 覆盖它，保证历史天数按会话文件算）。
   - **DeepSeek Harness**（规则 `ai.history.dsh`，Group `DeepSeek Harness`）：扫描 `~/.dsh/sessions/<project>/<session-dir>/` 下含普通文件 `session.v4.jsonl.zstd` 或 `session.jsonl.zstd` 的真实目录（两者都有时取 mtime 较新的；不引入 zstd 依赖、不解压）。`<session-dir>/session.lock` 的 flock 被持有时跳过。整个会话目录 `Target: Whole` 移到废纸篓；`ModTime` 和标题时间用最新转录文件的 mtime，标题 `1月2日 15:04`。
-- **不支持的**：Cursor / Windsurf（共享 `state.vscdb`、专有格式，删除风险高）、Zed `threads.db`（本机 schema 可见，但 `updated_at` 格式没有样本数据可验证）、Crush（macOS 路径未确认）、Cline / Roo / Kilo（移动 task 目录会留下 `taskHistory.json` / `state.vscdb` 里的残留索引）、Continue（删除会话文件需要改共享 `sessions.json`）、Aider（没有按会话的文件）、Amp / Goose / Kimi / Factory / OpenClaw / Hermes / Devin（路径或格式未从一手来源确认）。以后确认了格式再按同样方式加规则。
+- **不支持的**：Cursor / Windsurf（共享 `state.vscdb`、专有格式，删除风险高）、Crush（会话库在项目目录 `.crush/crush.db`，没有固定全局路径）、Roo Code / Kilo Code（需要改 VS Code 的 `state.vscdb` Memento 或格式未确认）、Aider（每个仓库只有一个共享 markdown，没有按会话的删除）、Amp / Devin（闭源、格式未确认）、Cursor / Windsurf（闭源、共享 `state.vscdb`）、OpenClaw / Hermes（官方删除依赖 Gateway/CLI 生命周期与运行时保护，直接改 SQL 不安全）。以后确认了格式再按同样方式加规则。
 - 文件型规则统一：`Disposal: ToTrash`，`Confirm: true`，`Note: "移到废纸篓后可以从废纸篓找回"`；symlink 和非普通文件 / 目录跳过；`Extra` 也逐个 `Lstat` + `validatePath`（`measure` 里已做）。
 
 ## 界面设计（`internal/features/clean/ai.go`）
@@ -198,3 +198,77 @@
 - **显式 `ModTime` 优先**：`measure` 的 Extra 循环只在候选没有显式 `ModTime` 时才用 Extra 的 mtime 抬高 `item.ModTime`；OpenCode / Copilot 没有 Extra，OMP 显式设主文件 mtime。
 - **i18n**：新增 `"Pi 对话历史"`、`"OMP 对话历史"`、`"DeepSeek Harness 对话历史"`（en/ko 同步）。
 - **测试**：`ai_local_agents_test.go` 覆盖三个 agent 的扫描字段（Group/Title/ModTime/Size/Extra/Disposal/Default/Note/Target）、symlink 与干扰文件跳过、OMP 首行标题与回退、flock 被持有时跳过及释放后重新列出、`Run` 后主路径/配套目录/整个会话目录进废纸篓且干扰项保留。本机其他 agent（Antigravity 数据库为空、kimi/factory/gopic 无会话）没有数据，未加规则。
+
+## 后续追加（2026-12-16）：Kiro / Qoder / Kimi Code / WorkBuddy
+
+用户希望支持更多国内外的 agent。按「能从官方源码 / 文档或本机实际数据确认格式才加，格式不确定或共享全局状态的不加」的原则，新增四个规则（列在 dsh 之后、worktrees 之前）：
+
+- **Kiro**（`ai.history.kiro`，Title `Kiro 对话历史`，Group `Kiro`，`ToTrash`）：
+  - 扫描 `~/.kiro/sessions/<workspace>/sess_*/`：workspace 目录由 `agentProjectDirs` 列出；workspace 下 `.index/.lock` 的 flock 被持有（`flockHeld`）时跳过整个 workspace。
+  - 会话目录必须是真实目录（非 symlink）且过 `validatePath`；`session.json` 必须是普通非 symlink 文件、≤1 MiB、过 `validatePath`，JSON 能解析且 `id` 等于目录名。
+  - 标题用 `title`（去空白），空时用 `lastModifiedAt` / `createdAt`（RFC3339Nano）格式化 `1月2日 15:04`；`ModTime` 取 `lastModifiedAt`，没有则 `createdAt`，再没有则 `session.json` 的 mtime。整个会话目录 `Target: Whole`。
+  - 删除 `kiroDelete`：校验路径相对 `~/.kiro/sessions` 恰好是 `<workspace>/<sess_id>` 且编号匹配 `^sess_[A-Za-z0-9_-]{1,128}$`；`MoveToTrash` 移走目录；然后从 `~/.kiro/session-index/<workspace>.jsonl` 里删掉 `sessionPath == "<workspace>/<sess_id>"` 的行（保留无法解析的行和其他行，用临时文件 + rename 原子替换；索引缺失、symlink 或非普通文件时不动）。索引更新失败返回 Done +「已移走，但更新会话索引失败：」。
+  - `Guard: ["Kiro", "kiro-cli"]`。
+- **Qoder**（`ai.history.qoder`，Title `Qoder 对话历史`，Group `Qoder`，`Permanent`）：
+  - 数据库 `~/Library/Application Support/com.qoder.app.stable/main.sqlite`（普通非 symlink 文件、过 `validatePath`；不存在不列；sqlite3 缺失或查询失败返回错误不列项）。
+  - 查询 `chat_sessions` 中 `deleted_at IS NULL` 的会话：`session_id`、`title`、`updated_at`（13 位 Unix 毫秒）、子会话数（`chat_sessions.owner_session_id = s.session_id AND deleted_at IS NULL`）、大小估算（`chat_session_messages.payload_json` 字节数 + 会话自身 title/cwd/extra_json/execution_target_json 字节数）。大小 ≤0 或编号不合法的不列；有子会话的列出来但 `Blocked: "还有子会话"`、`Block: BlockOther`。
+  - `Key: env.pretty(dbPath) + "#" + session_id`；标题空时用 `updated_at` 格式化 `1月2日 15:04`；`ModTime: time.UnixMilli(updated_at)`；`Size` 为估算值。
+  - 删除 `qoderDelete`：`keySessionID` 校验编号；`sqliteDeleteCompact` 先在一个事务里（`PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;`）删 `qoder_daemon_session_store_keys`、`managed_worktree_sessions`（没有 FK 到 `chat_sessions` 的关联行），再删 `chat_sessions`（`chat_session_messages`、搜索段/FTS 触发器、附件关联等靠 FK 级联）；`COMMIT` 后另起一次 sqlite3 调用执行 `wal_checkpoint(TRUNCATE); VACUUM; wal_checkpoint(TRUNCATE);` 压缩。失败/压缩失败的处理与 OpenCode 相同。
+  - `Guard: ["Qoder"]`，`PreDelete: noOpenFile`。
+- **Kimi Code**（`ai.history.kimi`，Title `Kimi Code 对话历史`，Group `Kimi Code`，`ToTrash`）：
+  - 依据官方 `MoonshotAI/kimi-code` 的 `data-locations.md`、`sessions.md`、`sessionLifecycleService.ts`、`sessionLockService.ts`。
+  - 扫描 `~/.kimi-code/sessions/<workspace>/<session>/`：workspace 由 `agentProjectDirs` 列出；会话目录必须是真实目录（非 symlink）且过 `validatePath`，目录名匹配 `^[A-Za-z0-9_-]{1,128}$`。
+  - 会话锁 `~/.kimi-code/locks/sessions/<sessionId>`：文件存在时读取 JSON 的 `pid` / `hostname`；解析不了、hostname 不是本机、或 `kill(pid, 0)` 不是 `ESRCH`（进程还在 / 无权限确认）就跳过；进程已不存在的失效锁不挡。
+  - `state.json` 必须是普通非 symlink 文件、≤1 MiB、过 `validatePath`，JSON 能解析。`createdAt` / `updatedAt` 支持 RFC3339 字符串或 Unix 时间戳（秒 / 毫秒）；`ModTime` 优先 `updatedAt`，否则 `createdAt`，否则 `state.json` 的 mtime；标题用 `title`，空时用时间格式化 `1月2日 15:04`。整个会话目录 `Target: Whole`。
+  - 删除 `kimiCodeDelete`：校验路径相对 `~/.kimi-code/sessions` 恰好是 `<workspace>/<sessionId>`；`MoveToTrash` 移走目录；往 `~/.kimi-code/session_index.jsonl` 追加 `{"sessionId":"<id>","deleted":true}` 墓碑（索引不存在 / symlink / 非普通文件时不动；追加失败返回 Done +「已移走，但更新会话索引失败：」）；最后删掉该会话的锁文件（只删普通非 symlink 文件，失败忽略）。派生的 `~/.kimi-code/database/session-index-v5.sqlite` 是可重建索引，不单独改。
+  - `Guard: ["Kimi", "kimi-cli", "kimi-code"]`。旧版 `~/.kimi/sessions` 未从一手来源确认，不支持。
+- **WorkBuddy**（`ai.history.workbuddy`，Title `WorkBuddy 对话历史`，Group `WorkBuddy`，`Permanent`）：
+  - 依据本机 WorkBuddy 5.13.1 的 `workbuddy.db` schema 与 `app.asar` 行为。
+  - 数据库 `~/.workbuddy/workbuddy.db`（普通非 symlink 文件、过 `validatePath`；不存在不列；sqlite3 缺失或查询失败返回错误不列项）。
+  - 只列 `deleted_at IS NULL AND transport = 'local'` 的会话（跳过已软删和云端缓存）；取 `id`、`COALESCE(NULLIF(custom_title,''), NULLIF(title,''), '')`、`updated_at`（13 位 Unix 毫秒）。
+  - 会话大小 = 该会话相关文件大小之和；没有任何会话文件（大小 ≤0）的不列。相关路径：`projects/*/<id>.jsonl`、`.meta.json`、`.acp-session.json`、`.file-rollback.ndjson`、`projects/*/<id>/`（tool-results / subagents 等），以及 `user-display/<id>.json`、`assistant-display/<id>.json`、`file-history/<id>/`、`tasks/<id>/`、`changes-detail/<id>/`、`changes-index/<id>.json`、`artifact-index/<id>.json`、`file-tree-manifests/<id>.json`。每个路径都跳过 symlink 和 `validatePath` 不通过的。`workspace/sessions/<id>/` 是文件修改备份（不是对话记录）且由 `workspace/sessions/gc_index.sqlite` 管理，不删；共享 `blobs/` 也不删。
+  - `Key: env.pretty(dbPath) + "#" + id`；标题空时用 `updated_at` 格式化 `1月2日 15:04`；`ModTime: time.UnixMilli(updated_at)`；`Size` 为文件大小之和。
+  - 删除 `workbuddyDelete`：校验编号；`sqliteDeleteCompact` 在事务里先删没有 FK 的 `session_usage`、`session_turn_interruptions`，再删 `sessions`（`session_model_switch_events` 靠 FK 级联；`buddy_snapshots` 等共享表不动）；提交后压缩数据库。然后逐个删除上面的会话文件（目录用 `removeAllWritable`，文件用 `os.Remove`，symlink 和越界路径跳过）；`Freed` = 数据库压缩释放量 + 删掉的文件大小。压缩失败返回 Done +「已删除，但压缩数据库失败：」；文件清理失败返回 Done +「已删除，但清理会话文件失败：」。
+  - `Guard: ["WorkBuddy"]`，`PreDelete: noOpenFile`。
+- **通用 SQLite 助手**：`opencodeDelete` 和 `qoderDelete` / `workbuddyDelete` 共用 `keySessionID`（取 Key 中最后一个 `#` 后的编号并按正则校验）、`sqliteDeleteCompact`（先测 db + `-wal` 大小，执行删除事务，再单独执行 `sqliteCompactSQL`，返回释放量 / 删除错误 / 压缩错误）、`sqliteCompactSQL`。
+- **i18n**：新增 `"Kiro 对话历史"`、`"Qoder 对话历史"`、`"Kimi Code 对话历史"`、`"WorkBuddy 对话历史"`、`"已移走，但更新会话索引失败："`、`"已删除，但清理会话文件失败："`（en/ko 同步）。
+- **测试**：`ai_history_more_test.go` 覆盖 Kiro（会话目录 / 索引重写 / 锁 workspace 跳过 / symlink 与坏 meta 跳过）、Qoder（临时 SQLite 库扫描、子会话 Blocked、删除级联与非 FK 关联行、VACUUM 后数据库变小、其他会话保留）、Kimi Code（state.json 字符串与数字时间、当前进程锁跳过、失效锁清理、墓碑追加、索引缺失、Run 移废纸篓）、WorkBuddy（临时 SQLite 库扫描、local/deleted/cloud 过滤、文件大小与文件删除、数据库关联表与级联、保留其他会话）。
+
+## 后续追加（2026-12-16）：Zed / Goose / Continue
+
+继续补充从官方源码确认格式的国外 agent（列在 workbuddy 之后、worktrees 之前）：
+
+- **Zed**（`ai.history.zed`，Title `Zed 对话历史`，Group `Zed`，`Permanent`）：
+  - 依据官方 `zed-industries/zed` 的 `agent/src/db.rs`、`thread_metadata_store.rs`、`draft_prompt_store.rs` 及本机 `threads.db` schema。
+  - 数据库 `~/Library/Application Support/Zed/threads/threads.db`（普通非 symlink 文件、过 `validatePath`；不存在不列；sqlite3 缺失或查询失败返回错误不列项）。
+  - 查询 `threads` 表：`id`、`summary`、`updated_at`（RFC3339 文本）、`parent_id`、`data` 字节数 + `summary` 字节数。只列根线程（`parent_id` 为空或父线程不存在的；子线程随根线程一起处理）；大小按整棵线程树（根 + 递归子线程）累加；大小 ≤0 或编号不合法的不列。
+  - 标题用 `summary`，空时用 `updated_at` 格式化 `1月2日 15:04`；`ModTime` 解析 `updated_at`（解析不了回退 `threads.db` 的 mtime）。`Key: env.pretty(dbPath) + "#" + id`。
+  - 删除 `zedDelete`：校验编号；先清理已存在的各 release channel AppDatabase（`db/0-stable`、`0-preview`、`0-nightly`、`0-dev`，不含 `0-global`；每个文件都要求普通非 symlink、过 `validatePath`）：在一个事务里删 `thread_archived_worktrees`（按 `sidebar_threads.session_id` 找到对应 `thread_id` 的关联）、删 `scoped_kv_store` 中 `namespace='agent_draft_prompts' AND key=<id>` 的草稿、删 `sidebar_threads WHERE session_id=<id>`；每个 channel 库用 `sqliteDeleteCompact` 压缩。然后对 `threads.db` 用 `sqliteDeleteCompact`：事务里用递归 CTE 删掉该线程及所有 `parent_id` 后代，提交后压缩。任一步删除事务失败返回 Failed；压缩失败仍继续并返回 Done +「已删除，但压缩数据库失败：」。`Freed` 为各数据库压缩释放量之和。未处理的：归档 worktree 本体（`archived_git_worktrees` 行和 `refs/archived-worktrees/*` git ref）和线程 blob 里引用的 sandbox 临时目录；只删关联，不碰 worktree/git。
+  - `Guard: ["zed", "Zed"]`，`PreDelete: noOpenFile`（检查 `threads.db`）。
+- **Goose**（`ai.history.goose`，Title `Goose 对话历史`，Group `Goose`，`Permanent`）：
+  - 依据官方 `aaif-goose/goose` 的 `config/paths.rs`、`session/session_manager.rs`。
+  - 数据库路径：当前 XDG 路径 `~/.local/share/goose/sessions/sessions.db`，以及文档/helper 脚本提到的旧路径 `~/Library/Application Support/Block/goose/data/sessions/sessions.db`；两个路径都存在时都扫描，各自作为独立库（`Path` 指向对应库）。不存在不列；sqlite3 缺失或查询失败返回错误不列项。
+  - 查询 `sessions`：`id`、`COALESCE(NULLIF(name,''), NULLIF(description,''), '')` 作标题、`strftime('%s', updated_at)` 和 `MAX(messages.created_timestamp)` 取较新的时间（`created_timestamp` 大于 1e10 按毫秒处理）、大小估算（`messages.content_json` + `metadata_json` 字节数 + `session_tags` key/value 字节数 + 会话自身 name/description/extension_data 字节数）。大小 ≤0 或编号不合法的不列。
+  - `Key: env.pretty(dbPath) + "#" + id`；`ModTime` 用上述时间，解析不了回退库文件 mtime；标题空时格式化 `1月2日 15:04`。
+  - 删除 `gooseDelete`：校验编号；`sqliteDeleteCompact` 在一个事务里按官方顺序删 `messages`（没有级联，必须先删）、`usage_ledger`、`session_tags`，再删 `sessions`；提交后压缩。失败/压缩失败处理同 OpenCode。
+  - `Guard: ["goose"]`，`PreDelete: noOpenFile`。旧版遗留的 `.jsonl` 文件官方删除也不清理，本规则同样不碰。
+- **Continue**（`ai.history.continue`，Title `Continue 对话历史`，Group `Continue`，`ToTrash`）：
+  - 依据官方 `continuedev/continue` 的 `core/util/paths.ts`、`core/util/history.ts`。
+  - 扫描 `~/.continue/sessions/<sessionId>.json`（普通非 symlink 文件、过 `validatePath`，文件名去掉 `.json` 后匹配 `^[A-Za-z0-9_-]{1,128}$` 且不是 `sessions`；跳过 `sessions.json` 和 symlink）。
+  - 标题优先取 `sessions.json` 里该会话的 `title`（索引文件要求普通非 symlink、≤16 MiB、过 `validatePath`；解析失败忽略索引）；索引里没有标题且会话文件 ≤1 MiB 时读会话 JSON 的 `title`；仍为空则用文件 mtime 格式化 `1月2日 15:04`。`ModTime` 用会话文件 mtime（索引里的 `dateCreated` 只是创建时间，不用于判断会话新旧；mtime 为零时才回退）。整个会话文件 `Target: Whole`。
+  - 删除 `continueDelete`：校验路径相对 `~/.continue/sessions` 恰好是 `<id>.json` 且 id 合法；`MoveToTrash` 移走文件；然后读 `sessions.json`（JSON 数组），删掉 `sessionId` 或旧字段 `session_id` 等于该 id 的条目，保留其他条目（包括解析不了的对象原样保留），用临时文件 + rename 原子重写（保留原权限）。索引不存在、symlink 或非普通文件时不动；解析/写入失败返回 Done +「已移走，但更新会话索引失败：」。
+  - `Guard: ["continue"]`。
+- **i18n**：新增 `"Zed 对话历史"`、`"Goose 对话历史"`、`"Continue 对话历史"`（en/ko 同步）。
+- **测试**：`ai_history_more_test.go` 覆盖 Zed（threads.db + 0-stable db.sqlite 临时库：根/子线程树大小、删除线程树、侧边栏/草稿/归档 worktree 关联清理、其他线程保留）、Goose（当前与旧路径两个临时库、标题回退、消息/标签/用量表删除、其他会话保留）、Continue（索引标题优先、文件标题回退、symlink 跳过、删除文件 + 重写索引、索引缺失）。
+
+## 后续追加（2026-12-16）：Cline
+
+- **Cline**（`ai.history.cline`，Title `Cline 对话历史`，Group `Cline`，`Permanent`）：
+  - 依据官方 `cline/cline` 的 `sdk/packages/shared/src/db/sqlite-db.ts`、`persistence-service.ts`、`session-service.ts`、`sqlite-session-store.ts`；只支持当前 SDK 存储（Cline 4.x 本地后端）。
+  - 数据库 `~/.cline/data/db/sessions.db`（普通非 symlink 文件、过 `validatePath`；不存在不列；sqlite3 缺失或查询失败返回错误不列项）。
+  - 查询 `sessions`：`session_id`、`prompt`、`metadata_json`、`started_at` / `ended_at` / `updated_at`（ISO 8601）、`parent_session_id`、`is_subagent`、行大小估算（`prompt` + `metadata_json` 字节数）。会话目录 `~/.cline/data/sessions/<id>/` 的大小用 `diskUsage` 计入；只列根会话（`parent_session_id` 为空或父会话不存在的），大小按整棵会话树（根 + 递归子会话的行大小和目录大小）累加；大小 ≤0 或编号不合法的不列。
+  - 标题：`metadata_json.metadata.title` → `metadata_json.title` → 同目录 `<id>.json` manifest 的同样字段（普通非 symlink、≤1 MiB、过 `validatePath`）→ `prompt` 第一行（去空白，最多 120 个字符）；仍为空用时间格式化 `1月2日 15:04`。`ModTime` 优先 `updated_at`，否则 `ended_at`、`started_at`，再否则库文件 mtime。`Key: env.pretty(dbPath) + "#" + id`。
+  - 删除 `clineDelete`：校验编号；先查递归 CTE 得到目标会话和所有后代会话 id；`sqliteDeleteCompact` 在一个事务里：`UPDATE schedule_executions SET session_id=NULL`、删 `subagent_spawn_queue WHERE root_session_id IN (...)`、删 `sessions WHERE session_id IN (...)`（`parent_session_id` 没有外键级联，必须显式删），提交后压缩；然后逐个删除 `~/.cline/data/sessions/<id>/` 目录（要求真实目录、非 symlink、过 `validatePath`，用 `removeAllWritable`）。`Freed` = 数据库压缩释放量 + 删掉的目录大小。删除失败 / 压缩失败 / 文件清理失败的处理同 WorkBuddy（复用「已删除，但压缩数据库失败：」「已删除，但清理会话文件失败：」）。
+  - `Guard: ["cline", "Cline"]`，`PreDelete: noOpenFile`。旧版 VS Code `globalStorage/saoudrizwan.claude-dev/tasks` 存储（以及 Roo/Kilo 的 task 目录 + VS Code Memento）没有加入：需要同时改 VS Code `state.vscdb` 或共享 Memento，先不做。
+- **i18n**：新增 `"Cline 对话历史"`（en/ko 同步）。
+- **测试**：`ai_history_more_test.go` 增加 `TestClineHistoryScanAndRun`：临时 SQLite 库（完整 `sessions` / `schedule_executions` / `subagent_spawn_queue` schema）、根/子会话树大小与目录大小、`metadata_json` 标题和 prompt 首行回退、删除会话树、`schedule_executions.session_id` 置空、`subagent_spawn_queue` 清理、目录删除、其他会话保留。

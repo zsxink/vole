@@ -102,36 +102,54 @@ func opencodeHistory(ctx context.Context, env *Env) ([]Candidate, error) {
 
 // opencodeDelete 删除会话记录并压缩数据库。
 func opencodeDelete(ctx context.Context, env *Env, it Item) Outcome {
-	i := strings.LastIndex(it.Key, "#")
-	if i < 0 {
-		return Outcome{Status: StatusFailed, Reason: i18n.T("会话编号不合法")}
-	}
-	id := it.Key[i+1:]
-	if !opencodeSessionIDRe.MatchString(id) {
+	id, ok := keySessionID(it.Key, opencodeSessionIDRe)
+	if !ok {
 		return Outcome{Status: StatusFailed, Reason: i18n.T("会话编号不合法")}
 	}
 	sqlite, err := env.LookPath("sqlite3")
 	if err != nil {
 		return Outcome{Status: StatusFailed, Reason: i18n.T("没有找到 sqlite3")}
 	}
-	before := regularFileSize(it.Path) + regularFileSize(it.Path+"-wal")
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	_, err = env.Run(ctx, sqlite, "-cmd", ".bail on", "-cmd", ".timeout 5000", it.Path, opencodeDeleteTxSQL(id))
-	if err != nil {
-		after := regularFileSize(it.Path) + regularFileSize(it.Path+"-wal")
-		return Outcome{Status: StatusFailed, Reason: i18n.T("命令失败：") + err.Error(), Freed: max(before-after, 0)}
+	freed, delErr, compactErr := sqliteDeleteCompact(ctx, env, sqlite, it.Path, opencodeDeleteTxSQL(id))
+	if delErr != nil {
+		return Outcome{Status: StatusFailed, Reason: i18n.T("命令失败：") + delErr.Error(), Freed: freed}
 	}
-	_, err = env.Run(ctx, sqlite, "-cmd", ".bail on", "-cmd", ".timeout 5000", it.Path, opencodeCompactSQL)
-	after := regularFileSize(it.Path) + regularFileSize(it.Path+"-wal")
-	freed := max(before-after, 0)
-	if err != nil {
-		return Outcome{Status: StatusDone, Reason: i18n.T("已删除，但压缩数据库失败：") + err.Error(), Freed: freed}
+	if compactErr != nil {
+		return Outcome{Status: StatusDone, Reason: i18n.T("已删除，但压缩数据库失败：") + compactErr.Error(), Freed: freed}
 	}
 	return Outcome{Status: StatusDone, Freed: freed}
 }
 
-const opencodeCompactSQL = "PRAGMA wal_checkpoint(TRUNCATE);\nVACUUM;\nPRAGMA wal_checkpoint(TRUNCATE);\n"
+// sqliteCompactSQL 在删除记录后截断 WAL 并压缩数据库。
+const sqliteCompactSQL = "PRAGMA wal_checkpoint(TRUNCATE);\nVACUUM;\nPRAGMA wal_checkpoint(TRUNCATE);\n"
+
+// keySessionID 取 Key 中 "#" 后的会话编号并校验；格式不对返回 false。
+func keySessionID(key string, re *regexp.Regexp) (string, bool) {
+	i := strings.LastIndex(key, "#")
+	if i < 0 {
+		return "", false
+	}
+	id := key[i+1:]
+	if !re.MatchString(id) {
+		return "", false
+	}
+	return id, true
+}
+
+// sqliteDeleteCompact 先在一个事务里执行 txSQL 删除记录，再压缩数据库；
+// 返回文件大小差值和删除 / 压缩两步各自的错误。
+func sqliteDeleteCompact(ctx context.Context, env *Env, sqlite, dbPath, txSQL string) (int64, error, error) {
+	before := regularFileSize(dbPath) + regularFileSize(dbPath+"-wal")
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if _, err := env.Run(ctx, sqlite, "-cmd", ".bail on", "-cmd", ".timeout 5000", dbPath, txSQL); err != nil {
+		after := regularFileSize(dbPath) + regularFileSize(dbPath+"-wal")
+		return max(before-after, 0), err, nil
+	}
+	_, err := env.Run(ctx, sqlite, "-cmd", ".bail on", "-cmd", ".timeout 5000", dbPath, sqliteCompactSQL)
+	after := regularFileSize(dbPath) + regularFileSize(dbPath+"-wal")
+	return max(before-after, 0), nil, err
+}
 
 // opencodeDeleteTxSQL 生成删除会话及其非级联关联行的 SQL（只含事务，压缩数据库另起一次调用）。
 func opencodeDeleteTxSQL(id string) string {

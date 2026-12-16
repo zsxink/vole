@@ -94,6 +94,46 @@ func aiToolRules() []Rule {
 			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
 		},
 		Rule{
+			ID: "ai.history.kiro", Title: i18n.T("Kiro 对话历史"), Disposal: ToTrash, Custom: kiroHistory,
+			Guard: []string{"Kiro", "kiro-cli"}, Delete: kiroDelete,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
+		},
+		Rule{
+			ID: "ai.history.qoder", Title: i18n.T("Qoder 对话历史"), Disposal: Permanent, Custom: qoderHistory,
+			Guard: []string{"Qoder"}, PreDelete: noOpenFile, Delete: qoderDelete,
+			Note: i18n.T("从数据库删除并压缩数据库，删除后无法恢复"),
+		},
+		Rule{
+			ID: "ai.history.kimi", Title: i18n.T("Kimi Code 对话历史"), Disposal: ToTrash, Custom: kimiCodeHistory,
+			Guard: []string{"Kimi", "kimi-cli", "kimi-code"}, Delete: kimiCodeDelete,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
+		},
+		Rule{
+			ID: "ai.history.workbuddy", Title: i18n.T("WorkBuddy 对话历史"), Disposal: Permanent, Custom: workbuddyHistory,
+			Guard: []string{"WorkBuddy"}, PreDelete: noOpenFile, Delete: workbuddyDelete,
+			Note: i18n.T("从数据库删除并压缩数据库，删除后无法恢复"),
+		},
+		Rule{
+			ID: "ai.history.zed", Title: i18n.T("Zed 对话历史"), Disposal: Permanent, Custom: zedHistory,
+			Guard: []string{"zed", "Zed"}, PreDelete: noOpenFile, Delete: zedDelete,
+			Note: i18n.T("从数据库删除并压缩数据库，删除后无法恢复"),
+		},
+		Rule{
+			ID: "ai.history.goose", Title: i18n.T("Goose 对话历史"), Disposal: Permanent, Custom: gooseHistory,
+			Guard: []string{"goose"}, PreDelete: noOpenFile, Delete: gooseDelete,
+			Note: i18n.T("从数据库删除并压缩数据库，删除后无法恢复"),
+		},
+		Rule{
+			ID: "ai.history.continue", Title: i18n.T("Continue 对话历史"), Disposal: ToTrash, Custom: continueHistory,
+			Guard: []string{"continue"}, Delete: continueDelete,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
+		},
+		Rule{
+			ID: "ai.history.cline", Title: i18n.T("Cline 对话历史"), Disposal: Permanent, Custom: clineHistory,
+			Guard: []string{"cline", "Cline"}, PreDelete: noOpenFile, Delete: clineDelete,
+			Note: i18n.T("从数据库删除并压缩数据库，删除后无法恢复"),
+		},
+		Rule{
 			ID: "ai.worktrees", Title: i18n.T("Worktree"), Custom: worktreeCandidates, PreDelete: noOpenFiles,
 			Note: i18n.T("只移除干净的工作树，分支会保留。"),
 		},
