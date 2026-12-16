@@ -82,10 +82,6 @@ func TestScanMicrosoftRewards(t *testing.T) {
 func TestSharedUpdaterKeptWhenOtherClientExists(t *testing.T) {
 	env, roots := fixture(t)
 	write(t, filepath.Join(roots.Library, "Application Support/Microsoft/Rewards/data"), "abc")
-	write(t, filepath.Join(roots.Library, "Application Support/Microsoft/Sunfish/Updater/Clients/Other.plist"), `<plist><dict><key>installPath</key><string>/Applications/Other.app</string></dict></plist>`)
-	if err := os.MkdirAll("/Applications/Other.app", 0o755); err != nil {
-		_ = err
-	}
 	// Use a temp existing path instead of touching /Applications.
 	other := filepath.Join(env.Home, "Other.app")
 	write(t, filepath.Join(other, "Contents/Info.plist"), "x")
