@@ -136,10 +136,18 @@ type Candidate struct {
 	// Confirm：要用户确认才清（默认不勾、标「需确认」），Note 写明原因
 	Confirm bool
 	Note    string
+	// Extra：随主路径一起处理的附加路径（如 Claude 会话目录旁边的同名 .jsonl）
+	Extra []string
 }
 
 // Identity 是扫描时记下的身份（定义在 core/fsops）。
 type Identity = fsops.Identity
+
+// ExtraPath 是随主路径一起处理的一个附加路径及其扫描时的身份。
+type ExtraPath struct {
+	Path  string
+	Ident Identity
+}
 
 // Item 是扫描结果里的一项，也是删除清单里的一项。
 type Item struct {
@@ -165,6 +173,8 @@ type Item struct {
 	Uncertain bool
 	Group     string // 结果页的分组（app 名等）；空 = 单独一行
 	Ident     Identity
+	Extra     []ExtraPath // 随主路径一起处理的附加路径
+	ModTime   time.Time   // 主路径及附加路径中较新的修改时间
 }
 
 // CategoryDef 是一个类别和它的规则。

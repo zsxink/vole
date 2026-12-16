@@ -125,6 +125,9 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 	if c.Target != it.Target || !slices.Equal(c.Command, it.Command) {
 		return skip(i18n.T("清理方式和扫描时不一致"))
 	}
+	if !slices.Equal(c.Extra, extraPaths(it.Extra)) {
+		return skip(i18n.T("清理方式和扫描时不一致"))
+	}
 
 	// 2. 路径校验；「删内容、留目录」的根目录不查名字，子项逐个查
 	if err := validatePath(it.Path, env, it.Target == Whole && !rule.AnyName); err != nil {
@@ -138,6 +141,18 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 	}
 	if id != it.Ident {
 		return skip(i18n.T("扫描后路径被替换成了别的文件或目录"))
+	}
+	for _, ex := range it.Extra {
+		if err := validatePath(ex.Path, env, true); err != nil {
+			return skip(err.Error())
+		}
+		exID, _, err := identityOf(ex.Path)
+		if err != nil {
+			return skip(i18n.T("已经不存在"))
+		}
+		if exID != ex.Ident {
+			return skip(i18n.T("扫描后路径被替换成了别的文件或目录"))
+		}
 	}
 
 	// 4. 进程（每项都重新取快照）
@@ -178,13 +193,24 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 	case len(it.Command) > 0:
 		return runTool(work, env, rule, it)
 	case it.Disposal == ToTrash:
+		// 先移附加路径再移主路径：MoveToTrash 会重新校验路径，Claude 同名目录的例外要求旁边的 .jsonl 还在
+		for _, ex := range it.Extra {
+			if err := MoveToTrash(work, env, ex.Path); err != nil {
+				return Outcome{Item: it, Status: StatusFailed, Reason: err.Error()}
+			}
+		}
 		if err := MoveToTrash(work, env, it.Path); err != nil {
-			return Outcome{Item: it, Status: StatusFailed, Reason: err.Error()}
+			return failed(work, it, err)
 		}
 		return Outcome{Item: it, Status: StatusDone, Reason: i18n.T("已移到废纸篓")}
 	case it.Target == Whole:
 		if err := removeAllWritable(it.Path); err != nil {
 			return failed(work, it, err)
+		}
+		for _, ex := range it.Extra {
+			if err := removeAllWritable(ex.Path); err != nil {
+				return failed(work, it, err)
+			}
 		}
 		return Outcome{Item: it, Status: StatusDone, Freed: it.Size}
 	default:
@@ -278,6 +304,14 @@ func runTool(ctx context.Context, env *Env, rule *Rule, it Item) Outcome {
 		return Outcome{Item: it, Status: StatusFailed, Reason: i18n.T("命令失败：") + err.Error(), Freed: freed}
 	}
 	return Outcome{Item: it, Status: StatusDone, Freed: freed}
+}
+
+func extraPaths(extra []ExtraPath) []string {
+	var out []string
+	for _, ex := range extra {
+		out = append(out, ex.Path)
+	}
+	return out
 }
 
 func failed(ctx context.Context, it Item, err error) Outcome {

@@ -115,7 +115,7 @@ func scanCategory(ctx context.Context, env *Env, c CategoryDef, snap *ProcSnapsh
 
 // measure 统计一项的大小并生成 Item；大小为 0 的不列。超时没算完的照样列出，大小写「—」。
 func measure(ctx context.Context, env *Env, r *Rule, c Candidate, blocked block, snap *ProcSnapshot, snapErr error) (Item, bool, string) {
-	id, _, err := identityOf(c.Path)
+	id, info, err := identityOf(c.Path)
 	if err != nil {
 		return Item{}, false, ""
 	}
@@ -123,6 +123,7 @@ func measure(ctx context.Context, env *Env, r *Rule, c Candidate, blocked block,
 		ID: r.ID + ":" + env.pretty(c.Path), RuleID: r.ID, Category: r.Category, Title: c.Title, Group: r.Group,
 		Path: c.Path, Target: c.Target, Default: r.Default, Disposal: r.Disposal,
 		Command: c.Command, Note: r.Note, Blocked: blocked.reason, Block: blocked.kind, BlockApp: blocked.app, Ident: id,
+		ModTime: info.ModTime(),
 	}
 	if c.Group != "" {
 		item.Group = c.Group
@@ -172,14 +173,33 @@ func measure(ctx context.Context, env *Env, r *Rule, c Candidate, blocked block,
 		item.SizeUnknown = true
 		return item, true, ""
 	}
+	for _, ex := range c.Extra {
+		exInfo, err := os.Lstat(ex)
+		if err != nil || exInfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if validatePath(ex, env, true) != nil {
+			continue
+		}
+		exIdent, _, err := identityOf(ex)
+		if err != nil {
+			continue
+		}
+		item.Extra = append(item.Extra, ExtraPath{Path: ex, Ident: exIdent})
+		if exInfo.ModTime().After(item.ModTime) {
+			item.ModTime = exInfo.ModTime()
+		}
+		n, _ := diskUsage(ctx, ex)
+		item.Size += n
+	}
 	if err != nil && errors.Is(err, fs.ErrPermission) {
-		if size == 0 {
+		if item.Size == 0 {
 			item.Blocked, item.Block, item.SizeUnknown = i18n.T("需要完全磁盘访问"), BlockFDA, true
 			return item, true, ""
 		}
 		item.Note = strings.TrimSpace(item.Note + i18n.T(" 部分子目录读不到，实际可能更大。"))
 	}
-	if size == 0 {
+	if item.Size == 0 {
 		return Item{}, false, ""
 	}
 	return item, true, ""

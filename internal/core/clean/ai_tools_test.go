@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func scanAITools(t *testing.T, f *fakeEnv) *ScanResult {
@@ -437,6 +438,87 @@ func TestAIToolCacheRules(t *testing.T) {
 		if it.Block != BlockNone || it.Blocked != "" {
 			t.Errorf("%s 清空守卫后应可选：Block=%v Blocked=%q", it.ID, it.Block, it.Blocked)
 		}
+	}
+}
+
+func TestScanExtraAndModTime(t *testing.T) {
+	scanExtra := func(f *fakeEnv, main string, extra []string) Item {
+		t.Helper()
+		rule := Rule{
+			ID: "test.extra", Title: "t", Disposal: ToTrash,
+			Custom: func(ctx context.Context, env *Env) ([]Candidate, error) {
+				return []Candidate{{Path: main, Target: Whole, Extra: extra, Confirm: true}}, nil
+			},
+		}
+		cat := scanCategory(context.Background(), f.Env, CategoryDef{ID: CatAI, Title: "t", Rules: []Rule{rule}}, nil, nil)
+		if len(cat.Items) != 1 {
+			t.Fatalf("应返回 1 项，实际 %d：%+v", len(cat.Items), cat.Items)
+		}
+		return cat.Items[0]
+	}
+
+	f := newFakeEnv(t)
+	main := f.file(t, "main.jsonl", 1024)
+	mainTime := time.Date(2026, 11, 1, 12, 0, 0, 0, time.Local)
+	if err := os.Chtimes(main, mainTime, mainTime); err != nil {
+		t.Fatal(err)
+	}
+	f.file(t, "companion/a", 2048)
+	companion := filepath.Join(f.Home, "companion")
+	companionTime := time.Date(2026, 11, 5, 12, 0, 0, 0, time.Local)
+	if err := os.Chtimes(companion, companionTime, companionTime); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.Home, "link")
+	if err := os.Symlink(main, link); err != nil {
+		t.Fatal(err)
+	}
+
+	it := scanExtra(f, main, []string{companion, link})
+	if len(it.Extra) != 1 {
+		t.Fatalf("Extra 应只含 companion（跳过 symlink），实际 %+v", it.Extra)
+	}
+	if it.Extra[0].Path != companion {
+		t.Errorf("Extra[0].Path = %q，want %q", it.Extra[0].Path, companion)
+	}
+	if it.Extra[0].Ident == (Identity{}) {
+		t.Error("Extra[0].Ident 应非零")
+	}
+	mainSize, err := diskUsage(context.Background(), main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	companionSize, err := diskUsage(context.Background(), companion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := mainSize + companionSize; it.Size != want || it.Size <= mainSize {
+		t.Errorf("Size = %d，want %d（主路径 %d）", it.Size, want, mainSize)
+	}
+	if !it.ModTime.Equal(companionTime) {
+		t.Errorf("ModTime = %v，want %v", it.ModTime, companionTime)
+	}
+	if it.Default {
+		t.Error("Confirm 项 Default 应为 false")
+	}
+
+	// Extra 是 symlink：跳过，Extra 为空，大小只含主路径。
+	f2 := newFakeEnv(t)
+	main2 := f2.file(t, "main.jsonl", 1024)
+	link2 := filepath.Join(f2.Home, "link")
+	if err := os.Symlink(main2, link2); err != nil {
+		t.Fatal(err)
+	}
+	it2 := scanExtra(f2, main2, []string{link2})
+	if len(it2.Extra) != 0 {
+		t.Fatalf("symlink 的 Extra 应跳过，实际 %+v", it2.Extra)
+	}
+	mainSize2, err := diskUsage(context.Background(), main2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it2.Size != mainSize2 {
+		t.Errorf("Size = %d，want 仅主路径 %d", it2.Size, mainSize2)
 	}
 }
 
