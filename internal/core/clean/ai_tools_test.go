@@ -4,6 +4,7 @@ package clean
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -139,6 +140,142 @@ func TestAICleanException(t *testing.T) {
 		if aiCleanException(filepath.Join(codex, rel), home) {
 			t.Errorf("Codex 非会话文件不应放行：%s", rel)
 		}
+	}
+}
+
+func TestClaudeOldVersions(t *testing.T) {
+	f := newFakeEnv(t)
+	versions := filepath.Join(f.Home, ".local/share/claude/versions")
+	for _, name := range []string{"2.1.337", "2.1.345", "2.1.347"} {
+		f.file(t, filepath.Join(".local/share/claude/versions", name), 1024)
+	}
+	binDir := filepath.Join(f.Home, ".local/bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(binDir, "claude")
+	if err := os.Symlink("../share/claude/versions/2.1.347", link); err != nil {
+		t.Fatal(err)
+	}
+	f.procs.Paths = []string{"/users/test/.local/share/claude/versions/2.1.345"}
+
+	// symlink 指向 2.1.347，进程在跑 2.1.345：只列 2.1.337。
+	res := scanAITools(t, f)
+	items := itemsByRule(res, "ai.claude.versions")
+	if len(items) != 1 {
+		t.Fatalf("应只列 1 个旧版本，实际 %d：%+v", len(items), items)
+	}
+	it := items[0]
+	if it.ID != "ai.claude.versions:~/.local/share/claude/versions/2.1.337" {
+		t.Errorf("ID = %q", it.ID)
+	}
+	if it.Disposal != ToTrash || !it.Default || it.Target != Whole {
+		t.Errorf("Disposal/Default/Target = %v/%v/%v", it.Disposal, it.Default, it.Target)
+	}
+	if it.Title != "Claude Code 旧版本 2.1.337" {
+		t.Errorf("Title = %q", it.Title)
+	}
+	if it.Note != "Claude Code 的旧版本，当前使用的是 2.1.347" {
+		t.Errorf("Note = %q", it.Note)
+	}
+
+	// 删掉 symlink 后：保留版本号最大的 2.1.347，列出 2.1.337、2.1.345。
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	f.procs.Paths = nil
+	checkOldVersions := func(wantIDs ...string) {
+		t.Helper()
+		res := scanAITools(t, f)
+		items := itemsByRule(res, "ai.claude.versions")
+		if len(items) != len(wantIDs) {
+			t.Fatalf("应列 %d 项，实际 %d：%+v", len(wantIDs), len(items), items)
+		}
+		byID := map[string]Item{}
+		for _, it := range items {
+			byID[it.ID] = it
+		}
+		for _, id := range wantIDs {
+			it, ok := byID["ai.claude.versions:~/.local/share/claude/versions/"+id]
+			if !ok {
+				t.Fatalf("缺少 %s，实际：%v", id, byID)
+			}
+			if it.Note != "Claude Code 的旧版本，当前使用的是 2.1.347" {
+				t.Errorf("%s 的 Note = %q", id, it.Note)
+			}
+		}
+	}
+	checkOldVersions("2.1.337", "2.1.345")
+
+	// symlink 指向 versions 目录之外：仍按最高版本保留 2.1.347。
+	if err := os.MkdirAll(filepath.Join(f.Home, ".local/share/other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../share/other/9.9.9", link); err != nil {
+		t.Fatal(err)
+	}
+	checkOldVersions("2.1.337", "2.1.345")
+
+	// 子目录和 symlink 都不列。
+	if err := os.Mkdir(filepath.Join(versions, "old-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("2.1.347", filepath.Join(versions, "9.9.9")); err != nil {
+		t.Fatal(err)
+	}
+	checkOldVersions("2.1.337", "2.1.345")
+
+	// 进程快照报错时返回 error（判断不了运行中版本就不列）。
+	f.procErr = errors.New("ps failed")
+	if _, err := claudeOldVersions(context.Background(), f.Env); err == nil {
+		t.Error("进程快照报错时应返回 error")
+	}
+	f.procErr = nil
+
+	// 只剩一个版本时为空。
+	for _, name := range []string{"2.1.337", "2.1.345"} {
+		if err := os.Remove(filepath.Join(versions, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if items := itemsByRule(scanAITools(t, f), "ai.claude.versions"); len(items) != 0 {
+		t.Errorf("只剩一个版本时不应列出：%+v", items)
+	}
+
+	// 删掉整个 versions 目录不报错。
+	if err := os.RemoveAll(versions); err != nil {
+		t.Fatal(err)
+	}
+	if cands, err := claudeOldVersions(context.Background(), f.Env); err != nil || cands != nil {
+		t.Errorf("versions 目录不存在时应返回 nil, nil：%v, %v", cands, err)
+	}
+
+	// compareVersions：按点分段数字比较，缺段按 0；空段或非数字段返回 0。
+	for _, c := range []struct {
+		a, b string
+		want int
+	}{
+		{"2.1.10", "2.1.9", 1},
+		{"2.1.9", "2.1.10", -1},
+		{"2.2", "2.2.0", 0},
+		{"abc", "2.1", 0},
+		{"2.1.", "2.1", 0},
+		{"2.1", "", 0},
+	} {
+		got := compareVersions(c.a, c.b)
+		if c.want > 0 && got <= 0 || c.want < 0 && got >= 0 || c.want == 0 && got != 0 {
+			t.Errorf("compareVersions(%q, %q) = %d，want 符号 %d", c.a, c.b, got, c.want)
+		}
+	}
+
+	// runningClaudeVersions：从可执行文件路径里取 /claude/versions/ 后的版本名。
+	gotRunning := runningClaudeVersions(&ProcSnapshot{Paths: []string{
+		"/users/a/.local/share/claude/versions/2.1.345/claude",
+		"/users/a/.local/share/claude/versions/2.1.347",
+	}})
+	wantRunning := map[string]bool{"2.1.345": true, "2.1.347": true}
+	if len(gotRunning) != len(wantRunning) || !gotRunning["2.1.345"] || !gotRunning["2.1.347"] {
+		t.Errorf("runningClaudeVersions = %v，want %v", gotRunning, wantRunning)
 	}
 }
 
