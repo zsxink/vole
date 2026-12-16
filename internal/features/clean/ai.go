@@ -148,15 +148,28 @@ func (m *Module) aiSections() []aiSection {
 	}
 
 	var histItems []core.Item
+	histBuckets := map[string][]core.Item{}
 	for _, it := range items {
 		if strings.HasPrefix(it.RuleID, "ai.history.") {
-			histItems = append(histItems, it)
+			histBuckets[it.RuleID] = append(histBuckets[it.RuleID], it)
+		}
+	}
+	for _, rule := range core.AIToolRules() {
+		if strings.HasPrefix(rule.ID, "ai.history.") {
+			histItems = append(histItems, histBuckets[rule.ID]...)
 		}
 	}
 	if len(histItems) > 0 {
+		histNote := i18n.T("旧会话移到废纸篓，需要时可以找回")
+		for _, it := range histItems {
+			if it.Disposal != core.ToTrash {
+				histNote = i18n.T("旧会话：文件型的移到废纸篓，数据库里的直接删除")
+				break
+			}
+		}
 		sections = append(sections, aiSection{
 			key: "history", title: i18n.T("对话历史"),
-			note:  i18n.T("旧会话移到废纸篓，需要时可以找回"),
+			note:  histNote,
 			tag:   i18n.T("需确认"),
 			chips: true, total: selectableSize(histItems),
 			groups: groupAIGroups(histItems, "history:", false),
@@ -181,7 +194,7 @@ func (m *Module) aiSections() []aiSection {
 	return sections
 }
 
-// groupAIGroups 按 Item.Group 首次出现顺序分组；allOpen 为 false 时只有第一组默认展开。
+// groupAIGroups 按 Item.Group 首次出现顺序分组；allOpen 为 false 时全部默认收起。
 func groupAIGroups(items []core.Item, prefix string, allOpen bool) []aiGroup {
 	var out []aiGroup
 	at := map[string]int{}
@@ -192,12 +205,24 @@ func groupAIGroups(items []core.Item, prefix string, allOpen bool) []aiGroup {
 			at[it.Group] = i
 			out = append(out, aiGroup{
 				key: prefix + it.Group, title: it.Group,
-				defOpen: allOpen || len(out) == 0,
+				defOpen: allOpen,
 			})
 		}
 		out[i].items = append(out[i].items, it)
 	}
 	return out
+}
+
+func (m *Module) aiSectionSelectedSize(s aiSection) int64 {
+	var n int64
+	for _, g := range s.groups {
+		for _, it := range g.selectableItems() {
+			if m.aiSel[it.ID] {
+				n += it.Size
+			}
+		}
+	}
+	return n
 }
 
 func selectableSize(items []core.Item) int64 {
@@ -607,20 +632,22 @@ func (m *Module) aiResultsView(c *ui.Context, t kit.Theme) {
 // aiConfirmDialog 是 AI 页的确认框：写明多少项、多少空间，哪些永久删除、哪些移到废纸篓、哪些移除 Worktree。
 func (m *Module) aiConfirmDialog(c *ui.Context, t kit.Theme) {
 	sel := m.aiSelected()
-	var perm, trash, cmds []core.Item
+	var perm, trash, cmds, permHist []core.Item
 	for _, it := range sel {
 		switch {
 		case len(it.Command) > 0:
 			cmds = append(cmds, it)
 		case it.Disposal == core.ToTrash:
 			trash = append(trash, it)
+		case strings.HasPrefix(it.RuleID, "ai.history."):
+			permHist = append(permHist, it)
 		default:
 			perm = append(perm, it)
 		}
 	}
 	title := i18n.Tf("清理 %d 项？", len(sel))
 	primary := i18n.T("确认清理")
-	if len(perm) == 0 && len(cmds) == 0 {
+	if len(perm) == 0 && len(cmds) == 0 && len(permHist) == 0 {
 		title = i18n.Tf("移到废纸篓 %d 项？", len(sel))
 		primary = i18n.T("移到废纸篓")
 	}
@@ -642,6 +669,9 @@ func (m *Module) aiConfirmDialog(c *ui.Context, t kit.Theme) {
 			ui.Column(c).FillWidth().Gap(8).Margin(4, 0, 6, 0).Children(func() {
 				if len(perm) > 0 {
 					line(i18n.Tf("永久删除 %d 项（%s）：都是可以重新生成的缓存，不进废纸篓，删除后无法恢复。", len(perm), kit.HumanSize(sizeOf(perm))), t.Text)
+				}
+				if len(permHist) > 0 {
+					line(i18n.Tf("永久删除 %d 项（%s）：对话历史在数据库里，会直接删除并压缩数据库，不进废纸篓，删除后无法恢复。", len(permHist), kit.HumanSize(sizeOf(permHist))), t.Text)
 				}
 				if len(trash) > 0 {
 					hasOld, hasHist := false, false
@@ -675,18 +705,24 @@ func (m *Module) aiConfirmDialog(c *ui.Context, t kit.Theme) {
 
 func (m *Module) aiSectionView(c *ui.Context, t kit.Theme, s aiSection) {
 	ui.Column(c.Key("section-" + s.key)).FillWidth().Gap(10).Children(func() {
+		sizeText := kit.HumanSize(s.total)
+		if picked := m.aiSectionSelectedSize(s); picked > 0 {
+			if selText := kit.HumanSize(picked); selText != sizeText {
+				sizeText = i18n.Tf("%s / %s", selText, sizeText)
+			}
+		}
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, s.title).FontSize(kit.TextHeadline).FontWeight(kit.WeightSemibold).SingleLine()
 			if s.tag != "" {
 				tag(c, s.tag, orange)
 			}
 			ui.Spacer(c)
-			ui.Text(c, kit.HumanSize(s.total)).Font(kit.Mono).FontSize(kit.TextTitle).FontWeight(kit.WeightSemibold).TextColor(blue).SingleLine()
+			ui.Text(c, sizeText).Font(kit.Mono).FontSize(kit.TextTitle).FontWeight(kit.WeightSemibold).TextColor(blue).SingleLine()
 		})
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, s.note).FontSize(kit.TextSecondary).TextColor(t.Muted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 			if s.chips {
-				for _, n := range []int{30, 60, 90} {
+				for _, n := range []int{15, 30, 60, 90} {
 					n := n
 					kit.Segment(c.Key(fmt.Sprintf("chip-%d", n)), t, i18n.Tf("%d 天前", n), m.aiChip == n).
 						OnClick(func() { m.applyAIChip(n) })
@@ -721,12 +757,18 @@ func (m *Module) aiGroupRow(c *ui.Context, t kit.Theme, g aiGroup) {
 			})
 			all := g.allItems()
 			picked := 0
+			var pickedSize int64
 			for _, it := range items {
 				if m.aiSel[it.ID] {
 					picked++
+					pickedSize += it.Size
 				}
 			}
-			ui.Text(c, fmt.Sprintf(i18n.T("已选 %d/%d"), picked, len(all))).Font(kit.Mono).FontSize(kit.TextSecondary).TextColor(t.Faint).Shrink(0).SingleLine()
+			label := i18n.Tf("已选 %d/%d", picked, len(all))
+			if picked > 0 {
+				label = i18n.Tf("已选 %d/%d · %s", picked, len(all), kit.HumanSize(pickedSize))
+			}
+			ui.Text(c, label).Font(kit.Mono).FontSize(kit.TextSecondary).TextColor(t.Faint).Shrink(0).SingleLine()
 			ui.Text(c, kit.HumanSize(sizeOf(items))).Font(kit.Mono).FontSize(kit.TextSecondary).TextColor(t.Muted).Width(76).Shrink(0).TextAlign(ui.End).SingleLine()
 			icon := chevDown
 			if open {

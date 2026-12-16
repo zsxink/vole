@@ -22,10 +22,12 @@ func aiResult() *core.ScanResult {
 		item(core.CatAI, "ai.codex.tmp:~/.codex/.tmp/tmp-1", "tmp-1", 1_500_000, true, ""),
 		item(core.CatAI, "ai.codex.components:~/Library/Application Support/Codex/component_crx_cache", "component_crx_cache", 57_000_000, true, "ChatGPT 正在运行"),
 		item(core.CatAI, "ai.magpie.cache:~/.cache/magpie", "magpie", 140_000_000, true, "magpie 正在运行"),
-		item(core.CatAI, "ai.history.claude:~/.claude/projects/-Users-test-Project-a/11111111-2222-3333-4444-555555555555.jsonl", "11月6日 10:00", 10_000_000, false, ""),
-		item(core.CatAI, "ai.history.claude:~/.claude/projects/-Users-test-Project-a/22222222-2222-3333-4444-555555555555.jsonl", "12月6日 10:00", 5_000_000, false, ""),
-		item(core.CatAI, "ai.history.claude:~/.claude/projects/-Users-test-Project-b/33333333-3333-3333-3333-333333333333.jsonl", "9月7日 10:00", 30_000_000, false, ""),
-		item(core.CatAI, "ai.history.codex:~/.codex/archived_sessions/rollout-2026-10-03T08-05-00-019f0000-0000-7000-8000-000000000001.jsonl.zst", "重构清理规则", 20_000_000, false, ""),
+		item(core.CatAI, aiHistA, "11月6日 10:00 · /Users/test/Project/a", 10_000_000, false, ""),
+		item(core.CatAI, aiHistB, "12月6日 10:00 · /Users/test/Project/a", 5_000_000, false, ""),
+		item(core.CatAI, aiHistC, "9月7日 10:00 · /Users/test/Project/b", 30_000_000, false, ""),
+		item(core.CatAI, aiHistX, "重构清理规则", 20_000_000, false, ""),
+		item(core.CatAI, aiHistD, "排查构建脚本", 2_000_000, false, ""),
+		item(core.CatAI, aiHistE, "12月12日 10:00", 1_000_000, false, ""),
 		item(core.CatAI, "ai.worktrees:~/Project/tools/vole/.claude/worktrees/fix-login", "fix-login", 8_000_000, false, "",
 			"/usr/bin/git", "-C", "/Users/test/Project/tools/vole", "worktree", "remove", "/Users/test/Project/tools/vole/.claude/worktrees/fix-login"),
 		item(core.CatAI, "ai.worktrees:~/Project/tools/vole/.worktrees/wip", "wip", 4_000_000, false, "有未提交的改动"),
@@ -34,12 +36,18 @@ func aiResult() *core.ScanResult {
 		items[i].Disposal = core.ToTrash
 		items[i].Note = "Claude Code 的旧版本，当前使用的是 2.1.347"
 	}
-	items[7].Disposal, items[7].Group, items[7].ModTime = core.ToTrash, "Claude Code · /Users/test/Project/a", now.AddDate(0, 0, -40)
-	items[8].Disposal, items[8].Group, items[8].ModTime = core.ToTrash, "Claude Code · /Users/test/Project/a", now.AddDate(0, 0, -10)
-	items[9].Disposal, items[9].Group, items[9].ModTime = core.ToTrash, "Claude Code · /Users/test/Project/b", now.AddDate(0, 0, -100)
-	items[10].Disposal, items[10].Group, items[10].ModTime = core.ToTrash, "Codex · 2026-10", now.AddDate(0, 0, -70)
-	items[11].Group = "vole"
-	items[12].Group = "vole"
+	items[7].Disposal, items[7].Group, items[7].ModTime = core.ToTrash, "Claude Code", now.AddDate(0, 0, -40)
+	items[8].Disposal, items[8].Group, items[8].ModTime = core.ToTrash, "Claude Code", now.AddDate(0, 0, -10)
+	items[9].Disposal, items[9].Group, items[9].ModTime = core.ToTrash, "Claude Code", now.AddDate(0, 0, -100)
+	items[10].Disposal, items[10].Group, items[10].ModTime = core.ToTrash, "Codex", now.AddDate(0, 0, -70)
+	items[11].Disposal, items[11].Group, items[11].ModTime = core.Permanent, "OpenCode", now.AddDate(0, 0, -20)
+	items[11].Path = "/Users/test/.local/share/opencode/opencode.db"
+	items[11].Note = "从数据库删除并压缩数据库，删除后无法恢复"
+	items[12].Disposal, items[12].Group, items[12].ModTime = core.Permanent, "OpenCode", now.AddDate(0, 0, -5)
+	items[12].Path = "/Users/test/.local/share/opencode/opencode.db"
+	items[12].Note = "从数据库删除并压缩数据库，删除后无法恢复"
+	items[13].Group = "vole"
+	items[14].Group = "vole"
 	return &core.ScanResult{Categories: []core.CategoryResult{{ID: core.CatAI, Title: "AI 工具清理与维护", Items: items}}}
 }
 
@@ -106,6 +114,8 @@ const (
 	aiHistB = "ai.history.claude:~/.claude/projects/-Users-test-Project-a/22222222-2222-3333-4444-555555555555.jsonl"
 	aiHistC = "ai.history.claude:~/.claude/projects/-Users-test-Project-b/33333333-3333-3333-3333-333333333333.jsonl"
 	aiHistX = "ai.history.codex:~/.codex/archived_sessions/rollout-2026-10-03T08-05-00-019f0000-0000-7000-8000-000000000001.jsonl.zst"
+	aiHistD = "ai.history.opencode:~/.local/share/opencode/opencode.db#ses_d"
+	aiHistE = "ai.history.opencode:~/.local/share/opencode/opencode.db#ses_e"
 )
 
 func TestAIResultsView(t *testing.T) {
@@ -120,7 +130,7 @@ func TestAIResultsView(t *testing.T) {
 		"2.41 GB",
 		"缓存可重新生成，旧版本已不再使用",
 		"旧版本",
-		"已选 2/2",
+		"已选 2/2 · 2.40 GB",
 		"2.40 GB",
 		"Claude Code 的旧版本，当前使用的是 2.1.347",
 		"Claude Code 旧版本 2.1.337",
@@ -129,18 +139,22 @@ func TestAIResultsView(t *testing.T) {
 		"Claude Code 旧版本 2.1.345",
 		"1.00 GB",
 		"缓存和临时文件",
-		"已选 3/5",
+		"已选 3/5 · 13.5 MB",
 		"13.5 MB",
 		"对话历史",
-		"65.0 MB",
-		"旧会话移到废纸篓，需要时可以找回",
+		"68.0 MB",
+		"旧会话：文件型的移到废纸篓，数据库里的直接删除",
+		"15 天前",
 		"30 天前",
 		"60 天前",
 		"90 天前",
 		"需确认",
+		"Claude Code",
+		"Codex",
+		"OpenCode",
+		"已选 0/3",
+		"已选 0/1",
 		"已选 0/2",
-		"15.0 MB",
-		"11月6日 10:00",
 		"Worktree",
 		"8.00 MB",
 		"fix-login",
@@ -149,6 +163,37 @@ func TestAIResultsView(t *testing.T) {
 		"已选 5 项",
 		"清理 · 2.41 GB",
 	)
+	for _, s := range []string{
+		"11月6日 10:00 · /Users/test/Project/a",
+		"重构清理规则",
+		"排查构建脚本",
+	} {
+		if h.tt.HasText(s) {
+			t.Fatalf("历史分组应默认收起，不应显示 %q", s)
+		}
+	}
+
+	h.click("展开 Claude Code")
+	h.want(
+		"11月6日 10:00 · /Users/test/Project/a",
+		"12月6日 10:00 · /Users/test/Project/a",
+		"9月7日 10:00 · /Users/test/Project/b",
+	)
+	if h.tt.HasText("重构清理规则") {
+		t.Fatal("未展开 Codex 时不应显示其会话")
+	}
+	h.click("展开 Codex")
+	h.want("重构清理规则")
+	if h.tt.HasText("排查构建脚本") {
+		t.Fatal("未展开 OpenCode 时不应显示其会话")
+	}
+	h.click("展开 OpenCode")
+	h.want(
+		"排查构建脚本",
+		"12月12日 10:00",
+		"~/.local/share/opencode/opencode.db#ses_d",
+	)
+
 	h.click("展开 缓存和临时文件")
 	h.want(
 		"Codex 网页缓存",
@@ -178,12 +223,137 @@ func TestAIResultsView(t *testing.T) {
 	}
 }
 
+func TestAIHistoryCollapsedByDefault(t *testing.T) {
+	now := time.Now()
+	items := []core.Item{
+		item(core.CatAI, aiHistA, "11月6日 10:00 · /Users/test/Project/a", 10_000_000, false, ""),
+	}
+	items[0].Disposal, items[0].Group, items[0].ModTime = core.ToTrash, "Claude Code", now.AddDate(0, 0, -40)
+	be := &fakeBackend{res: fakeResult(), aiRes: &core.ScanResult{Categories: []core.CategoryResult{{
+		ID: core.CatAI, Title: "AI 工具清理与维护", Items: items,
+	}}}}
+	h := newHarness(t, be)
+	enterAI(h)
+	h.want(
+		"对话历史",
+		"旧会话移到废纸篓，需要时可以找回",
+		"Claude Code",
+		"已选 0/1",
+	)
+	if h.tt.HasText("11月6日 10:00 · /Users/test/Project/a") {
+		t.Fatal("历史分组应默认收起")
+	}
+	h.click("展开 Claude Code")
+	h.want(
+		"11月6日 10:00 · /Users/test/Project/a",
+		"~/.claude/projects/-Users-test-Project-a/11111111-2222-3333-4444-555555555555.jsonl",
+	)
+}
+
+func TestAIOpenCodeOnlyConfirm(t *testing.T) {
+	const (
+		permID  = "ai.history.opencode:~/.local/share/opencode/opencode.db#ses_perm"
+		trashID = "ai.history.opencode:~/.opencode/sessions/ses_old.jsonl"
+	)
+	items := []core.Item{
+		item(core.CatAI, permID, "排查构建脚本", 2_000_000, false, ""),
+		item(core.CatAI, trashID, "旧会话", 10_000_000, false, ""),
+	}
+	items[0].Disposal, items[0].Group = core.Permanent, "OpenCode"
+	items[0].Path = "/Users/test/.local/share/opencode/opencode.db"
+	items[0].Note = "从数据库删除并压缩数据库，删除后无法恢复"
+	items[1].Disposal, items[1].Group = core.ToTrash, "OpenCode"
+	be := &fakeBackend{res: fakeResult(), aiRes: &core.ScanResult{Categories: []core.CategoryResult{{
+		ID: core.CatAI, Title: "AI 工具清理与维护", Items: items,
+	}}}}
+	h := newHarness(t, be)
+	enterAI(h)
+	h.want("旧会话：文件型的移到废纸篓，数据库里的直接删除", "OpenCode", "已选 0/2")
+	h.click("展开 OpenCode")
+	h.want("排查构建脚本", "旧会话")
+
+	h.click("勾选 排查构建脚本")
+	h.want("已选 1 项", "清理 · 2.00 MB")
+	h.click("清理 · 2.00 MB")
+	h.want(
+		"清理 1 项？",
+		"将释放约 2.00 MB",
+		"永久删除 1 项（2.00 MB）：对话历史在数据库里，会直接删除并压缩数据库，不进废纸篓，删除后无法恢复。",
+	)
+	if h.tt.HasText("移到废纸篓 1 项") {
+		t.Fatal("只有永久删除的历史项时不应出现移到废纸篓行")
+	}
+	h.click("取消")
+	if h.m.confirm {
+		t.Fatal("取消后应关闭确认框")
+	}
+
+	h.click("勾选 旧会话")
+	h.want("已选 2 项", "清理 · 12.0 MB")
+	h.click("清理 · 12.0 MB")
+	h.want(
+		"清理 2 项？",
+		"将释放约 12.0 MB",
+		"永久删除 1 项（2.00 MB）：对话历史在数据库里，会直接删除并压缩数据库，不进废纸篓，删除后无法恢复。",
+		"移到废纸篓 1 项（10.0 MB）：对话历史，需要时可以从废纸篓找回。",
+	)
+	h.click("确认清理")
+	h.drain(150 * time.Millisecond)
+	if h.m.phase != phaseDone || len(h.runs()) != 1 {
+		t.Fatalf("确认后应清理完成：phase=%v runs=%d", h.m.phase, len(h.runs()))
+	}
+	wantIDs := map[string]bool{permID: true, trashID: true}
+	got := h.runs()[0]
+	if len(got) != 2 {
+		t.Fatalf("清理清单应有 2 项：%s", ids(got))
+	}
+	for _, it := range got {
+		if !wantIDs[it.ID] {
+			t.Fatalf("清理清单里不应有 %s", it.ID)
+		}
+	}
+}
+
 func TestAIQuickSelectChips(t *testing.T) {
 	be := &fakeBackend{res: fakeResult(), aiRes: aiResult()}
 	h := newHarness(t, be)
 	enterAI(h)
 	h.click("清空")
 	h.want("已选 0 项", "清理 · 0 B")
+
+	h.click("15 天前")
+	if h.m.aiChip != 15 {
+		t.Fatalf("aiChip = %d，want 15", h.m.aiChip)
+	}
+	for _, id := range []string{aiHistA, aiHistC, aiHistX, aiHistD} {
+		if !h.m.aiSel[id] {
+			t.Fatalf("15 天前应选中 %s", id)
+		}
+	}
+	for _, id := range []string{aiHistB, aiHistE} {
+		if h.m.aiSel[id] {
+			t.Fatalf("15 天前不应选中 %s", id)
+		}
+	}
+	if len(h.m.aiSelected()) != 4 {
+		t.Fatalf("15 天前应选 4 项：%d", len(h.m.aiSelected()))
+	}
+	h.want(
+		"已选 4 项",
+		"清理 · 62.0 MB",
+		"62.0 MB / 68.0 MB",
+		"已选 2/3 · 40.0 MB",
+		"已选 1/1 · 20.0 MB",
+		"已选 1/2 · 2.00 MB",
+	)
+	h.click("15 天前") // 再点一次取消
+	if h.m.aiChip != 0 || len(h.m.aiSelected()) != 0 {
+		t.Fatalf("再点 15 天前应取消：chip=%d sel=%d", h.m.aiChip, len(h.m.aiSelected()))
+	}
+	h.want("已选 0 项", "清理 · 0 B", "68.0 MB")
+	if h.tt.HasText("62.0 MB / 68.0 MB") {
+		t.Fatal("取消后分区标题不应再显示选中大小")
+	}
 
 	h.click("30 天前")
 	if h.m.aiChip != 30 {
@@ -194,13 +364,18 @@ func TestAIQuickSelectChips(t *testing.T) {
 			t.Fatalf("30 天前应选中 %s", id)
 		}
 	}
-	if h.m.aiSel[aiHistB] {
-		t.Fatal("30 天前不应选中 10 天前的会话")
+	if h.m.aiSel[aiHistB] || h.m.aiSel[aiHistD] || h.m.aiSel[aiHistE] {
+		t.Fatal("30 天前不应选中更近的会话")
 	}
 	if len(h.m.aiSelected()) != 3 {
 		t.Fatalf("30 天前应选 3 项：%d", len(h.m.aiSelected()))
 	}
-	h.want("已选 3 项", "移到废纸篓 · 60.0 MB")
+	h.want(
+		"已选 3 项",
+		"移到废纸篓 · 60.0 MB",
+		"60.0 MB / 68.0 MB",
+		"已选 0/2",
+	)
 
 	h.click("60 天前")
 	if h.m.aiChip != 60 {
@@ -212,26 +387,39 @@ func TestAIQuickSelectChips(t *testing.T) {
 	if len(h.m.aiSelected()) != 2 {
 		t.Fatalf("60 天前应选 2 项：%d", len(h.m.aiSelected()))
 	}
-	h.want("已选 2 项", "移到废纸篓 · 50.0 MB")
+	h.want("已选 2 项", "移到废纸篓 · 50.0 MB", "50.0 MB / 68.0 MB")
 
-	h.click("60 天前") // 再点一次取消
+	h.click("90 天前")
+	if h.m.aiChip != 90 {
+		t.Fatalf("aiChip = %d，want 90", h.m.aiChip)
+	}
+	if !h.m.aiSel[aiHistC] || h.m.aiSel[aiHistA] || h.m.aiSel[aiHistX] {
+		t.Fatal("90 天前应只选 100 天前的会话")
+	}
+	if len(h.m.aiSelected()) != 1 {
+		t.Fatalf("90 天前应选 1 项：%d", len(h.m.aiSelected()))
+	}
+	h.want("已选 1 项", "移到废纸篓 · 30.0 MB", "30.0 MB / 68.0 MB")
+
+	h.click("90 天前") // 再点一次取消
 	if h.m.aiChip != 0 || len(h.m.aiSelected()) != 0 {
-		t.Fatalf("再点 60 天前应取消：chip=%d sel=%d", h.m.aiChip, len(h.m.aiSelected()))
+		t.Fatalf("再点 90 天前应取消：chip=%d sel=%d", h.m.aiChip, len(h.m.aiSelected()))
 	}
 	h.want("已选 0 项", "清理 · 0 B")
 
-	h.click("30 天前")
-	h.click("勾选 11月6日 10:00")
+	h.click("15 天前")
+	h.click("展开 Claude Code")
+	h.click("勾选 11月6日 10:00 · /Users/test/Project/a")
 	if h.m.aiChip != 0 {
 		t.Fatalf("手动改勾选应清掉 chip：%d", h.m.aiChip)
 	}
-	if h.m.aiSel[aiHistA] || !h.m.aiSel[aiHistC] || !h.m.aiSel[aiHistX] {
+	if h.m.aiSel[aiHistA] || !h.m.aiSel[aiHistC] || !h.m.aiSel[aiHistX] || !h.m.aiSel[aiHistD] {
 		t.Fatal("手动取消 11月6日 后其余历史项应仍选中")
 	}
-	if len(h.m.aiSelected()) != 2 {
-		t.Fatalf("应选 2 项：%d", len(h.m.aiSelected()))
+	if len(h.m.aiSelected()) != 3 {
+		t.Fatalf("应选 3 项：%d", len(h.m.aiSelected()))
 	}
-	h.want("移到废纸篓 · 50.0 MB")
+	h.want("已选 3 项", "清理 · 52.0 MB")
 
 	h.click("推荐")
 	if h.m.aiChip != 0 {
@@ -331,16 +519,17 @@ func TestAIConfirmDialogAndDone(t *testing.T) {
 		t.Fatal("取消后应关闭确认框")
 	}
 
-	// 混合 + Worktree + 「旧版本和对话历史」
+	// 混合 + 永久删除的数据库历史 + Worktree + 「旧版本和对话历史」
 	h.click("推荐")
-	h.click("30 天前")
+	h.click("15 天前")
 	h.click("勾选 fix-login")
-	h.want("已选 9 项")
+	h.want("已选 10 项")
 	h.click("清理 · 2.48 GB")
 	h.want(
-		"清理 9 项？",
+		"清理 10 项？",
 		"将释放约 2.48 GB",
 		"永久删除 3 项（13.5 MB）：都是可以重新生成的缓存，不进废纸篓，删除后无法恢复。",
+		"永久删除 1 项（2.00 MB）：对话历史在数据库里，会直接删除并压缩数据库，不进废纸篓，删除后无法恢复。",
 		"移到废纸篓 5 项（2.46 GB）：旧版本和对话历史，需要时可以从废纸篓找回。",
 		"移除 1 个 Worktree（8.00 MB）：用 git worktree remove 移除干净的工作树，分支保留。",
 		"确认清理",
@@ -351,7 +540,7 @@ func TestAIConfirmDialogAndDone(t *testing.T) {
 func TestHistoryOlderThan(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.Local)
 	it := core.Item{}
-	for _, days := range []int{30, 60, 90} {
+	for _, days := range []int{15, 30, 60, 90} {
 		it.ModTime = now.Add(-time.Duration(days) * 24 * time.Hour)
 		if historyOlderThan(it, days, now) {
 			t.Fatalf("刚好 %d 天不应算更早", days)
@@ -390,7 +579,7 @@ func TestAIMixedCacheRowSelection(t *testing.T) {
 	if got := ids(h.m.aiSelected()); got != wantSel {
 		t.Fatalf("混合缓存行被挡住时，整行（含未挡住项）都不应默认勾选：%s", got)
 	}
-	h.want("已选 2 项", "已选 2/4", "清理 · 7.00 KB", "7.00 KB")
+	h.want("已选 2 项", "已选 2/4 · 7.00 KB", "清理 · 7.00 KB", "7.00 KB")
 
 	h.click("展开 缓存和临时文件")
 	h.want("Codex Temp", "使用中", "AI app 缓存")
@@ -421,7 +610,7 @@ func TestAIMixedCacheRowSelection(t *testing.T) {
 		t.Fatalf("aiSelected 不应包含被挡住行里的项：%s", got)
 	}
 	h.tt.Frame()
-	h.want("已选 2 项", "已选 2/4")
+	h.want("已选 2 项", "已选 2/4 · 7.00 KB")
 	delete(h.m.aiSel, tmpOK)
 
 	h.click("全选")
@@ -440,7 +629,7 @@ func TestAIMixedCacheRowSelection(t *testing.T) {
 	if got := ids(h.m.aiSelected()); got != wantSel {
 		t.Fatalf("全可选的缓存行应整行选中：%s", got)
 	}
-	h.want("已选 2 项", "已选 2/4")
+	h.want("已选 2 项", "已选 2/4 · 7.00 KB")
 }
 
 func TestAIScanErrorFromResultsDoesNotLeakToHome(t *testing.T) {
@@ -498,8 +687,8 @@ func TestAISelectionControls(t *testing.T) {
 	h.want("已选 5 项")
 
 	h.click("全选")
-	if len(h.m.aiSelected()) != 10 {
-		t.Fatalf("全选应选 10 项：%d", len(h.m.aiSelected()))
+	if len(h.m.aiSelected()) != 12 {
+		t.Fatalf("全选应选 12 项：%d", len(h.m.aiSelected()))
 	}
 	for _, id := range []string{
 		"ai.codex.components:~/Library/Application Support/Codex/component_crx_cache",
@@ -510,7 +699,7 @@ func TestAISelectionControls(t *testing.T) {
 			t.Fatalf("被挡住的项不应选中：%s", id)
 		}
 	}
-	h.want("已选 10 项")
+	h.want("已选 12 项")
 
 	h.click("清空")
 	if len(h.m.aiSelected()) != 0 {
