@@ -690,6 +690,56 @@ func TestResidueActiveLaunchAgentWithNonJSONPlist(t *testing.T) {
 	}
 }
 
+func TestResidueReceiptSiblingRemovedByForgetCountsDone(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	rtemp := func(name string) string {
+		d := filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			d = real
+		}
+		return d
+	}
+	roots := leftovers.Roots{Library: rtemp("Library"), LocalBin: rtemp("bin"), Receipts: rtemp("receipts")}
+	f.LeftoverRoots = &roots
+	pkg := "com.gone.leftover"
+	bom := filepath.Join(roots.Receipts, pkg+".bom")
+	plist := filepath.Join(roots.Receipts, pkg+".plist")
+	for _, p := range []string{bom, plist} {
+		if err := os.WriteFile(p, make([]byte, 100), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := scanAll(t, f)
+	bomItem := mustFind(t, res, "residue.bundles:"+bom)
+	plistItem := mustFind(t, res, "residue.bundles:"+plist)
+
+	var calls int
+	f.RunAdmin = func(_ context.Context, script string) ([]byte, error) {
+		calls++
+		if !strings.Contains(script, "pkgutil --forget '"+pkg+"'") {
+			t.Fatalf("应先注销包记录：\n%s", script)
+		}
+		// pkgutil --forget 会同时删掉同包的 .bom 和 .plist，脚本里的 mv 找不到文件
+		for _, p := range []string{bom, plist} {
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return []byte("VOLE:0:GONE\n"), nil
+	}
+	rep := Run(context.Background(), f.Env, []Item{bomItem, plistItem}, RunOptions{})
+	if calls != 1 {
+		t.Fatalf("admin calls = %d", calls)
+	}
+	if len(rep.Outcomes) != 2 || rep.Outcomes[0].Status != StatusDone || rep.Outcomes[1].Status != StatusDone {
+		t.Fatalf("同包另一个 receipt 已被 pkgutil --forget 删掉，应算已清理而不是跳过：%+v", rep.Outcomes)
+	}
+}
+
 func TestResidueScansSystemLeftoversAndMicrosoftTemp(t *testing.T) {
 	f := newFakeEnv(t)
 	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")

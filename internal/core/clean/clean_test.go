@@ -531,6 +531,46 @@ func TestUnavailableSimulators(t *testing.T) {
 	}
 }
 
+func TestEmptyTrashRetriesRootOwnedItemsWithAdmin(t *testing.T) {
+	f := newFakeEnv(t)
+	dir := filepath.Join(f.Home, ".Trash", "root-owned")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 目录属主不是当前用户（模拟管理员清理移进来的 root 属主目录），且只读：普通权限删不掉
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	old := fsops.CurrentUID
+	fsops.CurrentUID = func() int { return os.Getuid() + 1 }
+	t.Cleanup(func() { fsops.CurrentUID = old })
+
+	var calls int
+	var script string
+	f.Env.RunAdmin = func(_ context.Context, s string) ([]byte, error) {
+		calls++
+		script = s
+		_ = os.Chmod(dir, 0o755)
+		return nil, os.RemoveAll(dir)
+	}
+	res := scanAll(t, f)
+	tr := mustFind(t, res, "trash.empty:~/.Trash")
+	rep := Run(context.Background(), f.Env, []Item{tr}, RunOptions{})
+	if calls != 1 || len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusDone {
+		t.Fatalf("没有权限的子项应走一次管理员权限再删：calls=%d outcomes=%+v", calls, rep.Outcomes)
+	}
+	if !strings.Contains(script, dir) {
+		t.Fatalf("管理员脚本应包含 %s：\n%s", dir, script)
+	}
+	if exists(dir) {
+		t.Fatal("子项应被删掉")
+	}
+}
+
 func TestEmptyTrashIgnoresNames(t *testing.T) {
 	f := newFakeEnv(t)
 	f.file(t, ".Trash/com.apple.Something.app/x", 10_000) // 废纸篓里的东西不按名字保护

@@ -99,6 +99,8 @@ type Rule struct {
 	MinAge        time.Duration
 	KeepNewest    int  // 按修改时间保留最新的 N 项
 	AnyName       bool // 删内容时不按名字查保护名单（废纸篓：里面是用户扔进去的任意文件）
+	// AdminOnPermission：删内容时有子项因没有权限失败（如废纸篓里有 root 属主的目录），用一次管理员权限再删。
+	AdminOnPermission bool
 
 	Tool   *Tool
 	Custom func(ctx context.Context, env *Env) ([]Candidate, error)

@@ -2,6 +2,7 @@ package leftovers
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -146,6 +147,28 @@ func TestCleanDefaultReceiptsNotInvalidPath(t *testing.T) {
 	res := Clean(context.Background(), env, []Item{{Path: p, Admin: true, PackageID: "com.vole.nonexistent.test"}})
 	if len(res) != 1 || !res[0].OK {
 		t.Fatalf("results = %#v，默认 receipts 路径不应被判 invalid path", res)
+	}
+}
+
+func TestCleanChownsTrashItemsToUser(t *testing.T) {
+	env, roots := fixture(t)
+	p := filepath.Join(roots.Library, "Application Support/Microsoft/Rewards/data")
+	write(t, p, "abc")
+	items := ScanApp(context.Background(), env, "com.microsoft.rewards.desktop", "/Applications/No.app")
+	if len(items) == 0 {
+		t.Fatal("expected item")
+	}
+	var script string
+	env.RunAdmin = func(_ context.Context, s string) ([]byte, error) {
+		script = s
+		return []byte("VOLE:0:OK\n"), nil
+	}
+	Clean(context.Background(), env, items)
+	owner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+	dst := filepath.Join(env.Home, ".Trash", fmt.Sprintf("Rewards.vole.%d.0", env.Now().UnixNano()))
+	want := "/usr/sbin/chown -R -h '" + owner + "' '" + dst + "'"
+	if !strings.Contains(script, want) {
+		t.Fatalf("移到废纸篓后应把属主改成当前用户（%s）：\n%s", want, script)
 	}
 }
 

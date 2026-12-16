@@ -295,6 +295,8 @@ func buildScript(env *Env, items []Item) string {
 	b.WriteString("#!/bin/sh\n")
 	trash := filepath.Join(env.Home, ".Trash")
 	b.WriteString("/bin/mkdir -p " + shellQuote(trash) + " >/dev/null 2>&1 || true\n")
+	owner := shellQuote(fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
+	b.WriteString("/usr/sbin/chown " + owner + " " + shellQuote(trash) + " >/dev/null 2>&1 || true\n")
 	stamp := env.Now().UnixNano()
 	for i, it := range items {
 		if it.LaunchLabel != "" {
@@ -306,7 +308,8 @@ func buildScript(env *Env, items []Item) string {
 		p := shellQuote(it.Path)
 		base := filepath.Base(it.Path)
 		dst := shellQuote(filepath.Join(trash, fmt.Sprintf("%s.vole.%d.%d", base, stamp, i)))
-		b.WriteString(fmt.Sprintf("if [ -e %s ] || [ -L %s ]; then if /bin/mv %s %s >/dev/null 2>&1; then echo 'VOLE:%d:OK'; else echo 'VOLE:%d:FAIL'; fi; else echo 'VOLE:%d:GONE'; fi\n", p, p, p, dst, i, i, i))
+		// 脚本以管理员（root）身份运行，移进用户废纸篓后要把属主改回当前用户，否则用户删不掉（尤其目录）。
+		b.WriteString(fmt.Sprintf("if [ -e %s ] || [ -L %s ]; then if /bin/mv %s %s >/dev/null 2>&1; then /usr/sbin/chown -R -h %s %s >/dev/null 2>&1 || true; echo 'VOLE:%d:OK'; else echo 'VOLE:%d:FAIL'; fi; else echo 'VOLE:%d:GONE'; fi\n", p, p, p, dst, owner, dst, i, i, i))
 	}
 	b.WriteString("exit 0\n")
 	return b.String()

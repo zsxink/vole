@@ -550,7 +550,7 @@ func logRules() []Rule {
 // trashRules：Mole lib/clean/user.sh clean_trash（:42）。默认不勾（作者拍板）。
 func trashRules() []Rule {
 	r := []Rule{
-		{ID: "trash.empty", Title: i18n.T("清空废纸篓"), Paths: []string{"~/.Trash"}, AnyName: true, Default: false,
+		{ID: "trash.empty", Title: i18n.T("清空废纸篓"), Paths: []string{"~/.Trash"}, AnyName: true, AdminOnPermission: true, Default: false,
 			Note: i18n.T("清空后无法恢复。外置磁盘上的废纸篓不动。")},
 	}
 	return inCategory(CatTrash, r)

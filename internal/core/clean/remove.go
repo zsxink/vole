@@ -133,6 +133,13 @@ func runOne(ctx context.Context, env *Env, it Item, dry bool, eligible map[strin
 	}
 	c, ok := cands[key]
 	if !ok {
+		// 同包另一个 receipt 的 pkgutil --forget 会把 .bom/.plist 一起删掉：文件已经不在就算已清理，
+		// 不算「不再符合规则」的跳过。
+		if filepath.IsAbs(it.Path) {
+			if _, err := os.Lstat(it.Path); errors.Is(err, fs.ErrNotExist) {
+				return Outcome{Item: it, Status: StatusDone, Reason: i18n.T("已经不存在")}
+			}
+		}
 		return skip(i18n.T("不再符合规则（可能已被删除或已经变化）"))
 	}
 	if c.Blocked != "" {
@@ -285,6 +292,7 @@ func removeContents(ctx context.Context, env *Env, rule *Rule, it Item) Outcome 
 	}
 	var failedN, protectedN int
 	var firstErr error
+	var permFailed []string
 	for _, e := range entries {
 		p := filepath.Join(it.Path, e.Name())
 		if err := validatePath(p, env, !rule.AnyName); err != nil {
@@ -309,6 +317,22 @@ func removeContents(ctx context.Context, env *Env, rule *Rule, it Item) Outcome 
 			if firstErr == nil {
 				firstErr = err
 			}
+			if errors.Is(err, fs.ErrPermission) {
+				permFailed = append(permFailed, p)
+			}
+		}
+	}
+	// 废纸篓里可能有管理员清理移进来的 root 属主目录：普通权限删不掉，用一次管理员权限再删。
+	if len(permFailed) > 0 && rule.AdminOnPermission && env.RunAdmin != nil {
+		if _, err := env.RunAdmin(ctx, adminRemoveScript(permFailed)); err == nil {
+			for _, p := range permFailed {
+				if _, statErr := os.Lstat(p); errors.Is(statErr, fs.ErrNotExist) {
+					failedN--
+				}
+			}
+			if failedN == 0 {
+				firstErr = nil
+			}
 		}
 	}
 	after, _ := diskUsage(ctx, it.Path)
@@ -323,6 +347,21 @@ func removeContents(ctx context.Context, env *Env, rule *Rule, it Item) Outcome 
 	}
 	o.Reason = strings.Join(notes, i18n.T("；"))
 	return o
+}
+
+// adminRemoveScript 生成用管理员权限删除这些路径的脚本（调用方已通过路径校验）。
+func adminRemoveScript(paths []string) string {
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	for _, p := range paths {
+		b.WriteString("/bin/rm -rf " + shellQuote(p) + " >/dev/null 2>&1 || true\n")
+	}
+	b.WriteString("exit 0\n")
+	return b.String()
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
 // runTool 调工具自带的清理命令；释放量 = 扫描时大小 - 清理后大小。
