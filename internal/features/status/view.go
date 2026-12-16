@@ -110,7 +110,7 @@ func (m *Module) healthCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 func (m *Module) cpuCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 	ui2.Card(c, t, ui2.Large, "cpu", ui2.CPUIcon, "CPU", ui2.TempTag(s.Thermal.CPUTemp), 1, func() {
 		ui2.Value(c, t, ui2.Large, fmt.Sprintf("%.0f", s.CPU.Usage), "%", "")
-		ui2.Chart(c, func(p *ui.Painter, r ui.Rect) { ui2.Bars(p, r, s.CPU.PerCore, ui2.Green) })
+		ui2.Chart(c, func(p *ui.Painter, r ui.Rect) { ui2.Bars(p, r, s.CPU.PerCore, s.CPU.PCores, ui2.Green, ui2.Blue) })
 		cores := fmt.Sprintf(i18n.T("%d 核"), s.CPU.Cores)
 		if s.CPU.PCores > 0 {
 			cores = fmt.Sprintf(i18n.T("%d 核（%dP+%dE）"), s.CPU.Cores, s.CPU.PCores, s.CPU.ECores)
@@ -140,7 +140,8 @@ func (m *Module) gpuCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 			ui2.Footer(c, t, fmt.Sprintf(i18n.T("%d GPU 核"), g.Cores), g.Name)
 		default:
 			ui2.Value(c, t, ui2.Large, fmt.Sprintf("%.0f", g.Usage), "%", "")
-			ui2.Chart(c, func(p *ui.Painter, r ui.Rect) { ui2.Meter(p, r, g.Usage/100, ui2.Orange) })
+			hist := m.gpuHist
+			ui2.Chart(c, func(p *ui.Painter, r ui.Rect) { ui2.Line(p, r, hist, historyLen, 100, ui2.Orange) })
 			ui2.Footer(c, t, fmt.Sprintf(i18n.T("%d GPU 核"), g.Cores), g.Name)
 		}
 	})

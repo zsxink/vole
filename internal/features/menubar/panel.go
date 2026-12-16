@@ -97,6 +97,7 @@ type Panel struct {
 	snap     *core.Snapshot
 	full     bool // 收到过带慢指标（电池、进程、硬件）的帧
 	memHist  []float64
+	gpuHist  []float64
 	err      error // 采集器不可用
 	freed    fsops.Freed
 	ports    map[string]string
@@ -160,6 +161,12 @@ func (p *Panel) onFrame(s core.Snapshot) {
 	p.memHist = append(p.memHist, s.Memory.UsedPercent)
 	if len(p.memHist) > historyLen {
 		p.memHist = p.memHist[len(p.memHist)-historyLen:]
+	}
+	if len(s.GPUs) > 0 && s.GPUs[0].Usage >= 0 {
+		p.gpuHist = append(p.gpuHist, s.GPUs[0].Usage)
+		if len(p.gpuHist) > historyLen {
+			p.gpuHist = p.gpuHist[len(p.gpuHist)-historyLen:]
+		}
 	}
 }
 
@@ -305,7 +312,7 @@ func (p *Panel) cpuCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 		}
 		ui2.Value(c, t, ui2.Compact, fmt.Sprintf("%.0f", s.CPU.Usage), "%", "")
 		cores := s.CPU.PerCore
-		ui2.Chart(c, func(pt *ui.Painter, r ui.Rect) { ui2.Bars(pt, r, cores, ui2.Green) })
+		ui2.Chart(c, func(pt *ui.Painter, r ui.Rect) { ui2.Bars(pt, r, cores, s.CPU.PCores, ui2.Green, ui2.Blue) })
 		ui2.Footer(c, t, busyText(s.CPU), fmt.Sprintf(i18n.T("负载 %.1f/%d"), s.CPU.Load1, s.CPU.Cores))
 	})
 }
@@ -328,7 +335,8 @@ func (p *Panel) gpuCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 			ui2.Note(c, t, i18n.T("读不到 GPU 占用"))
 		default:
 			ui2.Value(c, t, ui2.Compact, fmt.Sprintf("%.0f", g.Usage), "%", "")
-			ui2.Chart(c, func(pt *ui.Painter, r ui.Rect) { ui2.Meter(pt, r, g.Usage/100, ui2.Orange) })
+			hist := p.gpuHist
+			ui2.Chart(c, func(pt *ui.Painter, r ui.Rect) { ui2.Line(pt, r, hist, historyLen, 100, ui2.Orange) })
 		}
 		if g == nil {
 			return

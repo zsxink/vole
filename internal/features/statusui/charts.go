@@ -6,8 +6,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Bars 每个值（0–100）一根柱子，底部对齐，带浅色底槽。
-func Bars(p *ui.Painter, r ui.Rect, values []float64, color ui.Color) {
+// Bars 每个值（0–100）一根柱子，底部对齐，不画底槽；pCores 是前多少根是性能核（性能核用 pColor，能效核用 eColor）。
+func Bars(p *ui.Painter, r ui.Rect, values []float64, pCores int, pColor, eColor ui.Color) {
 	n := len(values)
 	if n == 0 || r.W <= 0 || r.H <= 0 {
 		return
@@ -16,18 +16,26 @@ func Bars(p *ui.Painter, r ui.Rect, values []float64, color ui.Color) {
 	w := (r.W - gap*float32(n-1)) / float32(n)
 	for i, v := range values {
 		x := r.X + float32(i)*(w+gap)
-		p.Fill(ui.Rect{X: x, Y: r.Y, W: w, H: r.H}, ui.RGBA(255, 255, 255, 0.04), 3)
 		h := max(r.H*float32(Clamp01(v/100)), 2)
+		color := pColor
+		if pCores > 0 && pCores < n && i >= pCores {
+			color = eColor
+		}
 		p.FillGradient(ui.Rect{X: x, Y: r.Y + r.H - h, W: w, H: h},
 			ui.LinearGradient{From: color.Mix(ui.Hex("#ffffff"), 0.15), To: color, Angle: 180}, 3)
 	}
 }
 
-// Meter 一根横向进度（GPU 有读数时用）。
-func Meter(p *ui.Painter, r ui.Rect, frac float64, color ui.Color) {
-	y := r.Y + r.H/2 - 4
-	p.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: 8}, ui.RGBA(255, 255, 255, 0.06), 4)
-	p.Fill(ui.Rect{X: r.X, Y: y, W: max(r.W*float32(Clamp01(frac)), 8), H: 8}, color, 4)
+// Line 单折线图：values 按 [0, top] 归一化，最新的在右边；capacity 是横轴能放的点数，点还没攒满时先铺满整个宽度。
+func Line(p *ui.Painter, r ui.Rect, values []float64, capacity int, top float64, color ui.Color) {
+	if len(values) == 1 {
+		values = []float64{values[0], values[0]} // 只有一个点时画成一条平线
+	}
+	pts := Points(r, values, min(max(len(values), 2), capacity), top)
+	if len(pts) < 2 {
+		return
+	}
+	p.StrokePolyline(pts, 1.6, color)
 }
 
 // UsageBar 磁盘已用比例：红到蓝的渐变横条。

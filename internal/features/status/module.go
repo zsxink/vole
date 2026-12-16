@@ -49,6 +49,7 @@ type Module struct {
 	snap     *core.Snapshot // 最近一帧
 	full     bool           // 收到过带慢指标（硬件/电池/进程）的完整帧
 	memHist  []float64      // 内存占用 % 历史
+	gpuHist  []float64      // GPU 占用 % 历史
 	failures int            // 连续「没收到帧就退出」的次数
 	err      error          // 不可用，或多次重启失败后的错误；非空时不再自动重启
 	lastExit error          // 最近一次意外退出（自动重启中时提示用）
@@ -128,6 +129,12 @@ func (m *Module) onFrame(s core.Snapshot) {
 	m.memHist = append(m.memHist, s.Memory.UsedPercent)
 	if len(m.memHist) > historyLen {
 		m.memHist = m.memHist[len(m.memHist)-historyLen:]
+	}
+	if len(s.GPUs) > 0 && s.GPUs[0].Usage >= 0 {
+		m.gpuHist = append(m.gpuHist, s.GPUs[0].Usage)
+		if len(m.gpuHist) > historyLen {
+			m.gpuHist = m.gpuHist[len(m.gpuHist)-historyLen:]
+		}
 	}
 }
 
