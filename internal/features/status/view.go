@@ -176,21 +176,42 @@ func (m *Module) batteryCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 			ui2.Footer(c, t, "")
 			return
 		}
-		ui.Row(c).Grow(1).FillWidth().MinHeight(0).Gap(12).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Gap(8).Children(func() {
-				ui2.Value(c, t, ui2.Large, fmt.Sprintf("%.0f", b.Percent), "%", ui2.BatteryState(b))
-				ui.Spacer(c)
-				health := ""
-				if b.Capacity > 0 {
-					health = fmt.Sprintf(i18n.T("健康 %d%%"), b.Capacity)
-				}
-				ui2.Footer(c, t, fmt.Sprintf(i18n.T("%d 次循环"), b.Cycles), health, ui2.BatteryHealth(b.Health))
-				if power := ui2.PowerText(s.Thermal.SystemPower); power != "" {
-					ui2.Footer(c, t, power)
-				}
+		devices := ui2.BluetoothBatteries(s.Bluetooth)
+		ui.Column(c).Grow(1).FillWidth().MinHeight(0).Gap(4).Children(func() {
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Baseline).Children(func() {
+						ui.Text(c, fmt.Sprintf("%.0f", b.Percent)).Font(kit.Mono).FontSize(ui2.Large.Num).TextColor(t.Text).SingleLine()
+						ui.Text(c, "%").FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
+						if state := ui2.BatteryState(b); state != "" {
+							ui.Text(c, state).FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
+						}
+						if power := ui2.ChargerPower(s); power > 0 {
+							ui.Text(c, ui2.AdapterPowerText(power)).FontSize(kit.TextBody).TextColor(t.Text).SingleLine()
+						}
+					})
+				})
+				ui.Row(c).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui2.BatteryRing(c, t, 40, ui2.LaptopIcon, int(b.Percent+0.5), "", "", fmt.Sprintf("%.0f%%", b.Percent))
+					for i, d := range devices {
+						if i >= 2 {
+							ui.Text(c, fmt.Sprintf("+%d", len(devices)-2)).Font(kit.Mono).FontSize(kit.TextCaption).TextColor(t.Faint).SingleLine()
+							break
+						}
+						ui2.BatteryRing(c, t, 40, ui2.DeviceIconFor(d.Name), d.Percent, fmt.Sprintf("%d%%", d.Percent),
+							fmt.Sprintf("%s %d%%", d.Name, d.Percent), d.Name+" "+d.Raw)
+					}
+				})
 			})
-			pct := b.Percent
-			ui.Box(c).Size(44, 44).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) { ui2.Ring(p, r, pct/100, ui2.Green) })
+			ui2.Chart(c, func(p *ui.Painter, r ui.Rect) {
+				ui2.Area(p, r, m.battHist, historyLen, ui2.PowerTop(m.battHist), ui2.Green)
+			})
+			health := ""
+			if b.Capacity > 0 {
+				health = fmt.Sprintf(i18n.T("健康 %d%%"), b.Capacity)
+			}
+			ui2.Footer(c, t, fmt.Sprintf(i18n.T("%d 次循环"), b.Cycles), health, ui2.BatteryHealth(b.Health))
+			ui2.Footer(c, t, ui2.BatteryTime(b), ui2.PowerText(s.Thermal.SystemPower))
 		})
 	})
 }

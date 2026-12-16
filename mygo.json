@@ -13,6 +13,10 @@
     "LICENSE"
   ],
   "macos": {
-    "icon": "icon/Assets.car"
+    "icon": "icon/Assets.car",
+    "infoPlist": {
+      "NSBluetoothAlwaysUsageDescription": "Vole 读取已连接蓝牙设备的电量。",
+      "NSBluetoothPeripheralUsageDescription": "Vole 读取已连接蓝牙设备的电量。"
+    }
   }
 }

@@ -57,6 +57,7 @@ func frame(n int, full, battery bool) core.Snapshot {
 type fakeSource struct {
 	gate    chan struct{}
 	battery bool
+	extra   func(*core.Snapshot)
 	live    atomic.Int32
 	watches atomic.Int32
 }
@@ -72,7 +73,13 @@ func (f *fakeSource) Watch(ctx context.Context, _ time.Duration, emit func(core.
 			return ctx.Err()
 		}
 	}
-	emit(frame(0, false, f.battery))
+	emitFrame := func(s core.Snapshot) {
+		if f.extra != nil {
+			f.extra(&s)
+		}
+		emit(s)
+	}
+	emitFrame(frame(0, false, f.battery))
 	t := time.NewTicker(20 * time.Millisecond)
 	defer t.Stop()
 	for n := 1; ; n++ {
@@ -80,7 +87,7 @@ func (f *fakeSource) Watch(ctx context.Context, _ time.Duration, emit func(core.
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-t.C:
-			emit(frame(n, true, f.battery))
+			emitFrame(frame(n, true, f.battery))
 		}
 	}
 }
@@ -406,4 +413,50 @@ func TestTexts(t *testing.T) {
 			t.Fatalf("%s：%q", dev, got)
 		}
 	}
+}
+
+func TestPanelBatteryChargerStateAndDevices(t *testing.T) {
+	h := newHarness(t, Login{}, true, fsops.Freed{})
+	h.src.extra = func(s *core.Snapshot) {
+		if len(s.Batteries) == 0 {
+			return
+		}
+		s.Batteries[0].Status = "AC"
+		s.Batteries[0].TimeLeft = ""
+		s.Thermal.SystemPower = 7.1
+		s.Thermal.AdapterPower = 68
+		s.Thermal.BatteryPower = 0
+		s.Bluetooth = []core.BluetoothDevice{
+			{Name: "Xiaoxin Mouse 5.0", Connected: true, Battery: "94%"},
+			{Name: "Keyboard", Connected: true, Battery: "80%"},
+			{Name: "Phone", Connected: false, Battery: "50%"},
+		}
+	}
+	h.p.Show()
+	close(h.src.gate)
+	h.drain(300 * time.Millisecond)
+	h.want("44", "已接电源", "⚡68W", "Xiaoxin Mouse 5.0 94%", "鼠标 94% · 键盘 80%", "健康100%")
+	h.wantNot("放电中", "可用 1:03", "Phone 50%")
+	h.fits("退出 Vole")
+	h.snapshot("03-panel-battery-devices")
+	if len(h.p.battHist) == 0 || h.p.battHist[len(h.p.battHist)-1] != 0 {
+		t.Fatalf("接电源时放电历史应为 0：%v", h.p.battHist)
+	}
+}
+
+func TestPanelBatteryDischargeHistory(t *testing.T) {
+	h := newHarness(t, Login{}, true, fsops.Freed{})
+	h.src.extra = func(s *core.Snapshot) {
+		if len(s.Batteries) == 0 {
+			return
+		}
+		s.Thermal.BatteryPower = 9.5
+	}
+	h.p.Show()
+	close(h.src.gate)
+	h.drain(200 * time.Millisecond)
+	if len(h.p.battHist) == 0 || h.p.battHist[len(h.p.battHist)-1] != 9.5 {
+		t.Fatalf("battHist = %v, want 末尾 9.5", h.p.battHist)
+	}
+	h.want("放电中", "可用 1:03", "功耗 11.4 W")
 }

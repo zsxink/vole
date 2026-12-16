@@ -22,6 +22,14 @@ var (
 	NetIcon     = kit.LineIcon(`<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>`)
 	FanIcon     = kit.LineIcon(`<circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7s3 4-2 7M14 12c4 0 7 1 7 4s-4 3-7-2M12 14c0 4-1 7-4 7s-3-4 2-7M10 12c-4 0-7-1-7-4s4-3 7 2"/>`)
 	ProcIcon    = kit.LineIcon(`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 10 3 2-3 2M12 14h4"/>`)
+
+	// 电池卡上的本机 / 其他设备图标。
+	LaptopIcon     = kit.LineIcon(`<rect x="4" y="5" width="16" height="10" rx="1.5"/><path d="M2 19h20"/>`)
+	MouseIcon      = kit.LineIcon(`<rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 3v7"/>`)
+	KeyboardIcon   = kit.LineIcon(`<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>`)
+	HeadphonesIcon = kit.LineIcon(`<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/>`)
+	PhoneIcon      = kit.LineIcon(`<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>`)
+	DeviceIcon     = kit.LineIcon(`<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12h6"/>`)
 )
 
 // 卡片和图表的颜色。
@@ -113,4 +121,30 @@ func Footer(c *ui.Context, t kit.Theme, parts ...string) {
 		}
 	}
 	ui.Text(c, strings.Join(keep, " · ")).Font(kit.Mono).FontSize(kit.TextSecondary).TextColor(t.Muted).SingleLine().Ellipsis("…").FillWidth()
+}
+
+// BatteryRing 画一个带图标的电量环。caption 非空时在环内图标下方显示（如「80%」）；
+// label 用于无障碍 / 测试，tip 是悬停提示。
+func BatteryRing(c *ui.Context, t kit.Theme, size float32, icon *ui.SVG, percent int, caption, label, tip string) {
+	pct := max(0, min(100, percent))
+	box := ui.Box(c).Size(size, size).Shrink(0).Center().
+		Draw(func(p *ui.Painter, r ui.Rect) { Ring(p, r, float64(pct)/100, Green) })
+	if label != "" {
+		box.Label(label)
+	}
+	if tip != "" {
+		box.Tooltip(tip)
+	}
+	box.Children(func() {
+		ui.Column(c).Center().Gap(0).Children(func() {
+			iconSize := size * 0.38
+			if caption != "" {
+				iconSize = size * 0.32
+			}
+			ui.Icon(c, icon).Size(iconSize, iconSize).TextColor(t.Muted)
+			if caption != "" {
+				ui.Text(c, caption).Font(kit.Mono).FontSize(size * 0.25).TextColor(t.Muted).SingleLine()
+			}
+		})
+	})
 }

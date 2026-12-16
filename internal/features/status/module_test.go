@@ -381,3 +381,59 @@ func TestDiskCardShowsTemperature(t *testing.T) {
 		t.Fatalf("总容量应在已用下面：已用 %v，总容量 %v", used, total)
 	}
 }
+
+func TestBatteryCardShowsChargerStateAndDevices(t *testing.T) {
+	h := newHarness(t)
+	h.m.OnActivate()
+	s := fullFrame()
+	s.Batteries = []core.Battery{{Percent: 80, Status: "AC", Health: "Good", Cycles: 13, Capacity: 100}}
+	s.Thermal = core.Thermal{BatteryTemp: 27, SystemPower: 7.1, AdapterPower: 68}
+	s.Bluetooth = []core.BluetoothDevice{
+		{Name: "Xiaoxin Mouse 5.0", Connected: true, Battery: "94%"},
+		{Name: "Keyboard", Connected: true, Battery: "80%"},
+		{Name: "Phone", Connected: false, Battery: "50%"},
+	}
+	h.push(step{snap: s}, 1)
+	h.want("80", "已接电源", "⚡68W", "Xiaoxin Mouse 5.0 94%", "Keyboard 80%", "功耗 7.1 W")
+	h.wantNot("放电中", "充电中", "Phone 50%")
+	h.snapshot("03b-battery-devices")
+}
+
+func TestBatteryCardChargingHidesTimeLeft(t *testing.T) {
+	h := newHarness(t)
+	h.m.OnActivate()
+	s := fullFrame()
+	s.Batteries = []core.Battery{{Percent: 62, Status: "charging", TimeLeft: "0:50", Health: "Good", Cycles: 13, Capacity: 100}}
+	s.Thermal = core.Thermal{BatteryTemp: 29, SystemPower: 20, AdapterPower: 68}
+	h.push(step{snap: s}, 1)
+	h.want("62", "充电中", "⚡68W")
+	h.wantNot("可用 0:50", "放电中")
+}
+
+func TestBatteryDischargeHistory(t *testing.T) {
+	h := newHarness(t)
+	h.m.OnActivate()
+	for _, p := range []float64{8, 12, 9, 14} {
+		s := fullFrame()
+		s.Thermal = core.Thermal{SystemPower: 20, BatteryPower: p}
+		h.push(step{snap: s}, 1)
+	}
+	want := []float64{8, 12, 9, 14}
+	if len(h.m.battHist) != len(want) {
+		t.Fatalf("battHist = %v, want %v", h.m.battHist, want)
+	}
+	for i := range want {
+		if h.m.battHist[i] != want[i] {
+			t.Fatalf("battHist = %v, want %v", h.m.battHist, want)
+		}
+	}
+	h.snapshot("03c-battery-discharge")
+	// 接上电源后放电功率归零，曲线仍保留历史点并追加 0。
+	s := fullFrame()
+	s.Batteries[0].Status = "AC"
+	s.Thermal = core.Thermal{SystemPower: 5, AdapterPower: 68}
+	h.push(step{snap: s}, 1)
+	if len(h.m.battHist) != len(want)+1 || h.m.battHist[len(want)] != 0 {
+		t.Fatalf("battHist = %v, want %v + 0", h.m.battHist, want)
+	}
+}

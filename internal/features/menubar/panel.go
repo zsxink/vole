@@ -98,7 +98,8 @@ type Panel struct {
 	full     bool // 收到过带慢指标（电池、进程、硬件）的帧
 	memHist  []float64
 	gpuHist  []float64
-	err      error // 采集器不可用
+	battHist []float64 // 电池放电功率历史（W）
+	err      error     // 采集器不可用
 	freed    fsops.Freed
 	ports    map[string]string
 	loginOn  bool
@@ -166,6 +167,12 @@ func (p *Panel) onFrame(s core.Snapshot) {
 		p.gpuHist = append(p.gpuHist, s.GPUs[0].Usage)
 		if len(p.gpuHist) > historyLen {
 			p.gpuHist = p.gpuHist[len(p.gpuHist)-historyLen:]
+		}
+	}
+	if len(s.Batteries) > 0 {
+		p.battHist = append(p.battHist, ui2.DischargePower(&s))
+		if len(p.battHist) > historyLen {
+			p.battHist = p.battHist[len(p.battHist)-historyLen:]
 		}
 	}
 }
@@ -446,7 +453,7 @@ func waitingBody(c *ui.Context, t kit.Theme) {
 	ui2.Note(c, t, ui2.Waiting)
 }
 
-// batteryCard：电量、剩余时间或充电状态，右边一个电量环。
+// batteryCard：电量、充放电状态、充电器功率、放电功率曲线和其他设备电量。
 func (p *Panel) batteryCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 	var b *core.Battery
 	if len(s.Batteries) > 0 {
@@ -462,17 +469,51 @@ func (p *Panel) batteryCard(c *ui.Context, t kit.Theme, s *core.Snapshot) {
 			waitingBody(c, t)
 			return
 		}
-		ui.Row(c).Grow(1).FillWidth().MinHeight(0).Gap(10).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).FillHeight().Gap(6).Children(func() {
-				ui2.Value(c, t, ui2.Compact, fmt.Sprintf("%.0f", b.Percent), "%", "")
-				ui.Spacer(c)
-				ui2.Footer(c, t, ui2.BatteryState(b))
-				if power := ui2.PowerText(s.Thermal.SystemPower); power != "" {
-					ui2.Footer(c, t, power)
-				}
+		devices := ui2.BluetoothBatteries(s.Bluetooth)
+		ui.Column(c).Grow(1).FillWidth().MinHeight(0).Gap(2).Children(func() {
+			ui.Row(c).FillWidth().Gap(6).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+					ui2.Value(c, t, ui2.Compact, fmt.Sprintf("%.0f", b.Percent), "%", "")
+				})
+				ui.Row(c).Shrink(0).Gap(4).AlignItems(ui.Center).Children(func() {
+					ui2.BatteryRing(c, t, 28, ui2.LaptopIcon, int(b.Percent+0.5), "", "", fmt.Sprintf("%.0f%%", b.Percent))
+					if len(devices) > 0 {
+						d := devices[0]
+						ui2.BatteryRing(c, t, 28, ui2.DeviceIconFor(d.Name), d.Percent, "",
+							fmt.Sprintf("%s %d%%", d.Name, d.Percent), d.Name+" "+d.Raw)
+					}
+				})
 			})
-			pct := b.Percent
-			ui.Box(c).Size(36, 36).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) { ui2.Ring(pt, r, pct/100, ui2.Green) })
+			ui2.Chart(c, func(pt *ui.Painter, r ui.Rect) {
+				ui2.Area(pt, r, p.battHist, historyLen, ui2.PowerTop(p.battHist), ui2.Green)
+			})
+			var status []string
+			if text := ui2.BatterySummary(b); text != "" {
+				status = append(status, text)
+			}
+			if power := ui2.ChargerPower(s); power > 0 {
+				status = append(status, ui2.AdapterPowerText(power))
+			}
+			ui2.Footer(c, t, status...)
+			var extra []string
+			if len(devices) > 0 {
+				for i, d := range devices {
+					if i >= 2 {
+						extra = append(extra, fmt.Sprintf("+%d", len(devices)-2))
+						break
+					}
+					extra = append(extra, fmt.Sprintf("%s %d%%", ui2.DeviceShortName(d.Name), d.Percent))
+				}
+				// 只有一个设备时还有宽度，用短格式补上整机功耗；两个设备时优先显示电量。
+				if len(devices) == 1 && s.Thermal.SystemPower > 0 {
+					extra = append(extra, fmt.Sprintf("%.1fW", s.Thermal.SystemPower))
+				}
+			} else if power := ui2.PowerText(s.Thermal.SystemPower); power != "" {
+				extra = append(extra, power)
+			}
+			if len(extra) > 0 {
+				ui2.Footer(c, t, extra...)
+			}
 		})
 	})
 }
