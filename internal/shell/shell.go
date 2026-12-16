@@ -16,6 +16,9 @@ import (
 	"vole/internal/task"
 )
 
+// mainWindowStateKey 让主窗口的位置和大小跨销毁重建保持（mygo 的 WindowOptions.StateKey 按它存盘）。
+const mainWindowStateKey = "vole-main"
+
 // Options 配置外壳。
 type Options struct {
 	Name, Version string
@@ -75,6 +78,7 @@ type Shell struct {
 	fly       *mygo.Window // 菜单栏面板
 	tray      *mygo.Tray
 	noMenuBar bool // 菜单栏图标没建成，退回「关窗即退出」
+	quitting  bool // 正在退出（OnBeforeQuit 之后），关窗时不再做隐藏处理
 
 	// mainThread 把后台结果排到主线程；有主窗口时优先用窗口的 Update（默认 mygo.RunOnMain，测试可替换）。
 	mainThread func(func())
@@ -125,13 +129,11 @@ func (s *Shell) close() {
 	}
 }
 
-// Run 打开主窗口，阻塞到应用退出。
-// 有菜单栏时：关主窗口只是隐藏（同时隐藏 Dock 图标，切成 accessory），⌘Q 或面板里的「退出」才真正退出；
-// 开机自启时主窗口不显示，只留菜单栏图标。
+// Run 运行 Vole，阻塞到应用退出。
+// 有菜单栏时：关主窗口即销毁窗口，只留菜单栏图标和面板，Dock 图标同时隐藏（切成 accessory）；
+// ⌘Q 或面板里的「退出」才真正退出；开机自启时不创建主窗口，只留菜单栏图标。
 func Run(opts Options) error {
 	var s *Shell
-	closed := false
-	quitting := false
 	mygo.App.SetName(opts.Name)
 	if opts.Settings != nil {
 		mygo.App.SetMenu(appMenu(func() {
@@ -141,47 +143,33 @@ func Run(opts Options) error {
 		}))
 	}
 	mygo.App.WhenReady(func() {
-		var win *mygo.Window
 		post := func(fn func()) {
-			win.Update(func() {
-				if !closed {
-					fn()
-				}
-			})
+			if s == nil {
+				mygo.RunOnMain(fn) // 外壳还没建好（模块 Init 期间）：直接排到主线程
+				return
+			}
+			s.post(fn)
 		}
-		atLogin := opts.MenuBar != nil && mygo.App.WasOpenedAtLogin()
-		win = mygo.NewWindow(mygo.WindowOptions{
-			Title: opts.Name, Width: 1200, Height: 780, MinWidth: 900, MinHeight: 600,
-			Content:              ui.View(func(c *ui.Context) { s.View(c) }),
-			TitleBarStyle:        mygo.TitleBarHiddenInset,
-			TrafficLightPosition: &mygo.Point{X: 16, Y: 20},
-			BackgroundColor:      "#2a1e1a",
-			Hidden:               atLogin,
-		})
 		s = newShell(opts, post)
-		s.win, s.visible = win, !atLogin
+		atLogin := opts.MenuBar != nil && mygo.App.WasOpenedAtLogin()
 		if atLogin {
 			s.opts.Modules[s.active].OnDeactivate() // 不显示主窗口时，只在可见时才跑的东西不跑
 			mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+		} else {
+			s.visible = true
+			s.win = s.ensureWindow()
+			s.win.Invalidate()
 		}
-		win.Invalidate()
 		if opts.MenuBar == nil {
 			return
 		}
-		win.OnClose(func(e *mygo.CloseEvent) {
-			if quitting {
-				return
-			}
-			e.PreventDefault()
-			s.hideMain()
-		})
-		// 主窗口隐藏时再打开 app（Finder 里双击、Spotlight 打开）：重新显示
+		// 没有主窗口时再打开 app（Finder 里双击、Spotlight 打开）：按需重建
 		mygo.App.OnActivate(func(hasVisibleWindows bool) {
 			if !s.visible {
 				s.ShowMain("")
 			}
 		})
-		if err := s.startMenuBar(&quitting); err != nil {
+		if err := s.startMenuBar(); err != nil {
 			// 菜单栏起不来时退回普通窗口 app：关窗就退出
 			fmt.Fprintln(os.Stderr, i18n.T("菜单栏图标创建失败："), err)
 			s.noMenuBar = true
@@ -201,9 +189,8 @@ func Run(opts Options) error {
 		}
 	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-		quitting = true
-		closed = true
 		if s != nil {
+			s.quitting = true
 			s.close()
 		}
 	})
@@ -216,7 +203,7 @@ func Run(opts Options) error {
 }
 
 // startMenuBar 建菜单栏图标和面板（面板一开始隐藏，点图标弹出 / 收起）。
-func (s *Shell) startMenuBar(quitting *bool) error {
+func (s *Shell) startMenuBar() error {
 	mb := s.opts.MenuBar
 	tray, err := mygo.NewTray(mygo.TrayOptions{ID: "vole", Icon: mb.Icon, IconIsTemplate: true, ToolTip: s.opts.Name})
 	if err != nil {
@@ -250,7 +237,7 @@ func (s *Shell) startMenuBar(quitting *bool) error {
 	fly.OnHide(panel.Hide)
 	// 点面板外面、按 Esc 时系统会关面板：改成隐藏，下次点图标还用同一个
 	fly.OnClose(func(e *mygo.CloseEvent) {
-		if *quitting {
+		if s.quitting {
 			return
 		}
 		e.PreventDefault()
@@ -287,19 +274,53 @@ func (s *Shell) post(fn func()) {
 	s.mainThread(fn)
 }
 
-// hideMain 把主窗口藏起来（关窗时），并隐藏 Dock 图标；当前模块停掉只在可见时才跑的东西。
-func (s *Shell) hideMain() {
+// markHidden 记录主窗口已关闭：当前模块停掉只在可见时才跑的东西，设置面板一并关掉。
+// 窗口本身的销毁由关闭流程完成（OnClose 不拦默认行为）。
+func (s *Shell) markHidden() {
 	if !s.visible {
 		return
 	}
 	s.visible = false
+	s.settingsOpen = false
 	s.opts.Modules[s.active].OnDeactivate()
-	s.win.Hide()
-	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 }
 
-// ShowMain 显示主窗口（隐藏着就重新显示，恢复 Dock 图标），tab 非空时切过去。面板会先收起。
+// ensureWindow 返回主窗口，没有就按上次的位置和大小重建。
+// 应用没起来（测试里用 NewShell 只画界面）时没有原生窗口，返回 nil。
+func (s *Shell) ensureWindow() *mygo.Window {
+	if !mygo.App.IsReady() {
+		return nil
+	}
+	if s.win != nil && !s.win.IsDestroyed() {
+		return s.win
+	}
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title: s.opts.Name, Width: 1200, Height: 780, MinWidth: 900, MinHeight: 600,
+		StateKey:             mainWindowStateKey,
+		Content:              ui.View(func(c *ui.Context) { s.View(c) }),
+		TitleBarStyle:        mygo.TitleBarHiddenInset,
+		TrafficLightPosition: &mygo.Point{X: 16, Y: 20},
+		BackgroundColor:      "#2a1e1a",
+	})
+	if s.opts.MenuBar != nil {
+		win.OnClose(func(e *mygo.CloseEvent) {
+			if s.quitting || s.noMenuBar {
+				return // 退出中、或没有菜单栏可以退：让窗口照常关闭，由 OnWindowAllClosed 退出
+			}
+			s.markHidden()
+			mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+		})
+		win.OnClosed(func() { s.win = nil })
+	}
+	s.win = win
+	return win
+}
+
+// ShowMain 显示主窗口（关了就重新建出来，恢复 Dock 图标），tab 非空时切过去。面板会先收起。
 func (s *Shell) ShowMain(tab string) {
+	if !mygo.App.IsReady() {
+		return // 测试里没有原生窗口，只画界面
+	}
 	if s.fly != nil && s.fly.IsVisible() {
 		s.fly.Hide()
 	}
@@ -317,19 +338,18 @@ func (s *Shell) ShowMain(tab string) {
 	} else if target != s.active {
 		s.switchTo(target, s.opts.Modules[target])
 	}
-	s.win.Show()
+	win := s.ensureWindow()
+	win.Show()
 	mygo.App.Focus()
-	s.win.Invalidate()
+	win.Invalidate()
 }
 
-// OpenSettings 打开设置面板：主窗口隐藏着就先显示出来（面板画在主窗口里）。
+// OpenSettings 打开设置面板：主窗口关了就重新建出来（面板画在主窗口里）。
 func (s *Shell) OpenSettings() {
 	if s.settings == nil {
 		return
 	}
-	if s.win != nil {
-		s.ShowMain("")
-	}
+	s.ShowMain("")
 	s.settings.Open()
 	s.settingsOpen = true
 	if s.win != nil {
