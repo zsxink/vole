@@ -66,6 +66,7 @@ func hasAnyPrefix(s string, prefixes ...string) bool {
 }
 
 // protectedPath 报告路径是否命中受保护的路径规则（系统设置、账户与钥匙串、iCloud、Mole/Vole 自己的日志等）。
+// aiCleanException 也是合并 master 后 aiToolDataDirs 放行 AI 页面路径的入口。
 func protectedPath(p, home string) bool {
 	for _, s := range []string{"SystemSettings", "Systemsettings", "systemSettings", "systemsettings",
 		"SystemPreferences", "systempreferences", "ControlCenter", "controlcenter", "Controlcenter",
@@ -85,7 +86,7 @@ func protectedPath(p, home string) bool {
 		"Caches/FamilyCircle", "Caches/com.apple.HomeKit", "Caches/GIPPseudonymousID", "Caches/CCTClearcutLogger",
 		"Application Support/com.apple.idleassetsd", "Application Support/com.apple.wallpaper"} {
 		root := lib + dir
-		if p == root || strings.HasPrefix(p, root+"/") {
+		if (p == root || strings.HasPrefix(p, root+"/")) && !aiCleanException(p, home) {
 			return true
 		}
 	}

@@ -17,14 +17,16 @@ import (
 
 // Env 是清理用到的全部外部环境。测试里每一项都指向临时目录或假实现，绝不碰本机真实目录。
 type Env struct {
-	Home     string   // 家目录的真实路径（已解析 symlink）；所有规则路径都必须在它下面
-	AppRoots []string // 找已安装 .app 的根目录（卸载残留判断用）
-	LogDir   string   // 操作日志目录
+	Home         string   // 家目录的真实路径（已解析 symlink）；所有规则路径都必须在它下面
+	AppRoots     []string // 找已安装 .app 的根目录（卸载残留判断用）
+	ProjectRoots []string // 找 git 仓库 / Worktree 的项目根目录（AI 工具清理用）
+	LogDir       string   // 操作日志目录
 
 	Now       func() time.Time
 	LookPath  func(name string) (string, error)                                      // 查工具
 	Run       func(ctx context.Context, name string, args ...string) ([]byte, error) // 跑外部命令（工具查询与清理）
 	Processes func(ctx context.Context) (*ProcSnapshot, error)                       // 进程快照
+	PidAlive  func(pid int) bool                                                     // 判断 PID 是否存活；nil = syscall.Kill(pid, 0)
 	Finder    bool                                                                   // 允许用 Finder 兜底移到废纸篓
 
 	ScanBudget time.Duration // 每个类别的扫描时间预算，0 = 3 分钟
@@ -48,16 +50,29 @@ func DefaultEnv() (*Env, error) {
 		// 和 apps.DefaultEnv 相同的扫描根目录；找已安装 app 的 bundle id 用
 		AppRoots: []string{"/Applications", filepath.Join(home, "Applications"), "/System/Applications",
 			"/System/Library/CoreServices", "/Library/Input Methods", filepath.Join(home, "Library", "Input Methods")},
-		LogDir:   filepath.Join(home, "Library", "Logs", "Vole"),
-		Now:      time.Now,
-		LookPath: lookPathIn(toolDirs(home)),
-		Run:      runCommand,
-		Finder:   true,
-		Getenv:   os.Getenv,
-		EtcDir:   "/etc",
+		ProjectRoots: existingProjectRoots(home),
+		LogDir:       filepath.Join(home, "Library", "Logs", "Vole"),
+		Now:          time.Now,
+		LookPath:     lookPathIn(toolDirs(home)),
+		Run:          runCommand,
+		Finder:       true,
+		Getenv:       os.Getenv,
+		EtcDir:       "/etc",
 	}
 	env.Processes = func(ctx context.Context) (*ProcSnapshot, error) { return snapshotProcesses(ctx, env.Run) }
 	return env, nil
+}
+
+// existingProjectRoots 按固定顺序返回家目录下存在的常见项目目录。
+func existingProjectRoots(home string) []string {
+	var out []string
+	for _, name := range []string{"Project", "Projects", "Developer", "code", "src", "work"} {
+		p := filepath.Join(home, name)
+		if info, err := os.Stat(p); err == nil && info.IsDir() {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // expand 把 ~/ 开头的规则路径换成家目录下的绝对路径。

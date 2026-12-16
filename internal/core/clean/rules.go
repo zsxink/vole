@@ -59,6 +59,12 @@ func ruleByID(id string) (*Rule, bool) {
 			}
 		}
 	}
+	aiToolRules := aiToolsCategory().Rules
+	for i := range aiToolRules {
+		if aiToolRules[i].ID == id {
+			return &aiToolRules[i], true
+		}
+	}
 	return nil, false
 }
 

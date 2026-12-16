@@ -184,6 +184,7 @@ var en = map[string]string{
 	"开发者缓存":               "Developer Caches",
 	"Xcode 与模拟器":          "Xcode & Simulators",
 	"AI 工具":               "AI Tools",
+	"AI 工具清理与维护":          "AI tool cleanup & maintenance",
 	"浏览器缓存":               "Browser Caches",
 	"通讯工具":                "Messaging Apps",
 	"废纸篓":                 "Trash",
