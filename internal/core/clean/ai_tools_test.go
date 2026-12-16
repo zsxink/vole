@@ -759,10 +759,10 @@ func TestClaudeHistoryScan(t *testing.T) {
 	if !itA.ModTime.Equal(fx.dirATime) {
 		t.Errorf("1111 项 ModTime = %v，want %v", itA.ModTime, fx.dirATime)
 	}
-	if itA.Group != "Claude Code · /Users/x/Project/a" {
-		t.Errorf("1111 项 Group = %q", itA.Group)
+	if itA.Group != "Claude Code" {
+		t.Errorf("1111 项 Group = %q，want Claude Code", itA.Group)
 	}
-	if want := fx.jsonlATime.Format("1月2日 15:04"); itA.Title != want {
+	if want := fx.jsonlATime.Format("1月2日 15:04") + " · /Users/x/Project/a"; itA.Title != want {
 		t.Errorf("1111 项 Title = %q，want %q", itA.Title, want)
 	}
 	if itA.Disposal != ToTrash || itA.Default || itA.Target != Whole {
@@ -779,8 +779,15 @@ func TestClaudeHistoryScan(t *testing.T) {
 	if len(itB.Extra) != 0 {
 		t.Errorf("6666 项不应有 Extra：%+v", itB.Extra)
 	}
-	if itB.Group != "Claude Code · /Users/x/Project/a" {
-		t.Errorf("6666 项 Group = %q，应取同目录 1111 的 cwd", itB.Group)
+	if itB.Group != "Claude Code" {
+		t.Errorf("6666 项 Group = %q，want Claude Code", itB.Group)
+	}
+	jsonlBInfo, err := os.Lstat(fx.jsonlB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := jsonlBInfo.ModTime().Local().Format("1月2日 15:04") + " · /Users/x/Project/a"; itB.Title != want {
+		t.Errorf("6666 项 Title = %q，want %q，应取同目录 1111 的 cwd", itB.Title, want)
 	}
 
 	itC, ok := byPath[fx.jsonlC]
@@ -790,8 +797,15 @@ func TestClaudeHistoryScan(t *testing.T) {
 	if len(itC.Extra) != 0 {
 		t.Errorf("8888 项不应有 Extra：%+v", itC.Extra)
 	}
-	if itC.Group != "Claude Code · -Users-x-Project-b" {
-		t.Errorf("8888 项 Group = %q", itC.Group)
+	if itC.Group != "Claude Code" {
+		t.Errorf("8888 项 Group = %q，want Claude Code", itC.Group)
+	}
+	jsonlCInfo, err := os.Lstat(fx.jsonlC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := jsonlCInfo.ModTime().Local().Format("1月2日 15:04") + " · -Users-x-Project-b"; itC.Title != want {
+		t.Errorf("8888 项 Title = %q，want %q", itC.Title, want)
 	}
 
 	excluded := []string{fx.jsonlActive, fx.memory, fx.notes, fx.notUUID, filepath.Dir(fx.memory)}
@@ -991,8 +1005,8 @@ func TestCodexHistoryScan(t *testing.T) {
 	if arch.Title != "审查应用优化" {
 		t.Errorf("归档项 Title = %q，want %q", arch.Title, "审查应用优化")
 	}
-	if arch.Group != "Codex · 2026-09" {
-		t.Errorf("归档项 Group = %q，want %q", arch.Group, "Codex · 2026-09")
+	if arch.Group != "Codex" {
+		t.Errorf("归档项 Group = %q，want %q", arch.Group, "Codex")
 	}
 	if arch.Disposal != ToTrash || arch.Default || arch.Target != Whole {
 		t.Errorf("归档项 Disposal/Default/Target = %v/%v/%v", arch.Disposal, arch.Default, arch.Target)
@@ -1005,8 +1019,8 @@ func TestCodexHistoryScan(t *testing.T) {
 	if oct.Title != "10月3日 08:05" {
 		t.Errorf("10月3日 项 Title = %q，want %q", oct.Title, "10月3日 08:05")
 	}
-	if oct.Group != "Codex · 2026-10" {
-		t.Errorf("10月3日 项 Group = %q，want %q", oct.Group, "Codex · 2026-10")
+	if oct.Group != "Codex" {
+		t.Errorf("10月3日 项 Group = %q，want %q", oct.Group, "Codex")
 	}
 
 	for _, it := range res.Items() {
@@ -1039,8 +1053,8 @@ func TestCodexHistoryScan(t *testing.T) {
 	if lockedItem.Title != "被锁的会话" {
 		t.Errorf("解锁后 Title = %q，want %q", lockedItem.Title, "被锁的会话")
 	}
-	if lockedItem.Group != "Codex · 2026-11" {
-		t.Errorf("解锁后 Group = %q，want %q", lockedItem.Group, "Codex · 2026-11")
+	if lockedItem.Group != "Codex" {
+		t.Errorf("解锁后 Group = %q，want %q", lockedItem.Group, "Codex")
 	}
 }
 
@@ -1051,6 +1065,9 @@ func TestCodexHistoryRun(t *testing.T) {
 	it, ok := find(res, "ai.history.codex:~/.codex/archived_sessions/rollout-2026-09-02T09-00-00-"+codexThreadArch+".jsonl.zst")
 	if !ok {
 		t.Fatal("未扫到归档会话项")
+	}
+	if it.Group != "Codex" {
+		t.Errorf("归档项 Group = %q，want Codex", it.Group)
 	}
 	rep := Run(context.Background(), fx.f.Env, []Item{it}, RunOptions{})
 	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Status != StatusDone {

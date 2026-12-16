@@ -70,6 +70,18 @@ func aiToolRules() []Rule {
 			Note: i18n.T("从数据库删除并压缩数据库，删除后无法恢复"),
 		},
 		Rule{
+			ID: "ai.history.gemini", Title: i18n.T("Gemini CLI 对话历史"), Disposal: ToTrash, Custom: geminiHistory,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
+		},
+		Rule{
+			ID: "ai.history.qwen", Title: i18n.T("Qwen Code 对话历史"), Disposal: ToTrash, Custom: qwenHistory,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
+		},
+		Rule{
+			ID: "ai.history.copilot", Title: i18n.T("GitHub Copilot 对话历史"), Disposal: ToTrash, Custom: copilotHistory,
+			Note: i18n.T("移到废纸篓后可以从废纸篓找回"),
+		},
+		Rule{
 			ID: "ai.worktrees", Title: i18n.T("Worktree"), Custom: worktreeCandidates, PreDelete: noOpenFiles,
 			Note: i18n.T("只移除干净的工作树，分支会保留。"),
 		},
@@ -430,12 +442,13 @@ func claudeHistory(ctx context.Context, env *Env) ([]Candidate, error) {
 			if active[s.id] {
 				continue
 			}
+			t := s.info.ModTime().Local().Format(i18n.T("1月2日 15:04"))
 			c := Candidate{
 				Path:    s.path,
 				Target:  Whole,
 				Confirm: true,
-				Title:   s.info.ModTime().Local().Format(i18n.T("1月2日 15:04")),
-				Group:   i18n.Tf("Claude Code · %s", project),
+				Title:   i18n.Tf("%s · %s", t, project),
+				Group:   "Claude Code",
 				Note:    i18n.T("移到废纸篓后可以从废纸篓找回"),
 			}
 			dir := filepath.Join(projectDir, s.id)
@@ -522,7 +535,7 @@ func codexHistory(ctx context.Context, env *Env) ([]Candidate, error) {
 			Target:  Whole,
 			Confirm: true,
 			Title:   title,
-			Group:   i18n.Tf("Codex · %s", m[1]+"-"+m[2]),
+			Group:   "Codex",
 			Note:    i18n.T("移到废纸篓后可以从废纸篓找回"),
 		})
 	}
