@@ -11,6 +11,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	// 应用菜单（顶部菜单栏）的标签由 mygo 按它自己的语言显示；这里带进 mygo 自带的简体中文译文。
+	_ "github.com/egoist/mygo/locales/zh-Hans"
+
 	"vole/internal/i18n"
 	"vole/internal/kit"
 	"vole/internal/module"
@@ -156,6 +159,10 @@ func (s *Shell) close() {
 func Run(opts Options) error {
 	var s *Shell
 	mygo.App.SetName(opts.Name)
+	// 顶部菜单栏（关于 Vole、隐藏 Vole、退出 Vole、文件/编辑/显示/窗口）由 mygo 按它的语言显示，
+	// 所以把 mygo 的语言设成和 Vole 界面一致（见 mygoLanguages、mygoLocale）。
+	mygo.App.SetLanguages(mygoLanguages...)
+	mygo.App.SetLocale(mygoLocale(i18n.Current()))
 	if opts.Settings != nil {
 		mygo.App.SetMenu(appMenu(func() {
 			if s != nil {
@@ -456,6 +463,18 @@ func (s *Shell) OpenSettings() {
 	if s.win != nil {
 		s.win.Invalidate()
 	}
+}
+
+// mygoLanguages 是 mygo 自己的文字（菜单栏的菜单项、原生控件）可用的语言，第一个是回退语言。
+// mygo 只带简体中文译文（见上面的 locales/zh-Hans 导入），没有韩语译文。
+var mygoLanguages = []string{"en", "zh-Hans"}
+
+// mygoLocale 把 Vole 的界面语言换成 mygo 的语言标记；韩语没有译文，用英文。
+func mygoLocale(l i18n.Lang) string {
+	if l == i18n.ZH {
+		return "zh-Hans"
+	}
+	return "en"
 }
 
 // appMenu 是应用菜单：在系统默认的「关于、服务、隐藏、退出」之间加「设置… ⌘,」；其余菜单照 mygo 的默认。
