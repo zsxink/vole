@@ -93,12 +93,18 @@ func Run() error {
 		Panel: func(ctl shell.Controller) shell.Panel {
 			return menubar.New(menubar.Options{Source: stat, Host: ctl, Login: loginItem(),
 				Freed: func() fsops.Freed { return fsops.ReadFreed(logDir) }, Ports: sysenv.HardwarePorts, Runaway: board})
+		},
+		Readout: func(setIcon func([]byte) error) shell.Readout { return menubar.NewReadout(setIcon) },
+		ReadoutItems: func() []string {
+			s, _ := corestore.Load(prefsPath)
+			return corestore.NormalizeMenuBar(s.MenuBar)
 		}}
 	prefs := func(ctl shell.Controller) shell.Settings {
 		l := loginItem()
 		return settings.New(settings.Options{
 			Path:     prefsPath,
 			Alerts:   ctl.SetAlerts,
+			MenuBar:  ctl.SetMenuBar,
 			FDA:      func() sysenv.Access { return sysenv.Probe().FullDiskAccess },
 			OpenFDA:  func() { _ = mygo.Shell.OpenExternal(fdaSettingsURL) },
 			Login:    settings.Login{Enabled: l.Enabled, Set: l.Set, Disabled: l.Disabled},

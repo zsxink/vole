@@ -44,6 +44,16 @@ type MenuBar struct {
 	Width int    // 面板宽度（pt）；高度由 Panel.Height 决定
 	// Panel 用外壳给的 Controller 建面板（面板里的「打开 Vole」「退出」要回调外壳）。
 	Panel func(ctl Controller) Panel
+	// Readout 非空时：菜单栏常驻读数。setIcon(nil) 清空读数恢复原图标。
+	Readout func(setIcon func([]byte) error) Readout
+	// ReadoutItems 启动时读取已保存的段位。
+	ReadoutItems func() []string
+}
+
+// Readout 是菜单栏常驻读数：Init 给它后台任务 Runner，SetItems 更新段位。
+type Readout interface {
+	Init(tasks *task.Runner)
+	SetItems(items []string)
 }
 
 // Panel 是菜单栏面板：弹出时 Show（开始采集），收起时 Hide（停掉）。
@@ -57,9 +67,10 @@ type Panel interface {
 
 // Controller 是面板能让外壳做的事。
 type Controller interface {
-	ShowMain(tab string) // 打开（必要时重新显示）主窗口；tab 非空时切过去
-	OpenSettings()       // 打开主窗口并弹出设置面板
-	SetAlerts(on bool)   // 打开 / 关闭失控进程提醒
+	ShowMain(tab string)       // 打开（必要时重新显示）主窗口；tab 非空时切过去
+	OpenSettings()             // 打开主窗口并弹出设置面板
+	SetAlerts(on bool)         // 打开 / 关闭失控进程提醒
+	SetMenuBar(items []string) // 更新菜单栏常驻读数段位
 	Quit()
 }
 
@@ -100,6 +111,9 @@ type Shell struct {
 	alerting     bool // 菜单栏图标是提醒样式
 	notified     map[alertKey]bool
 	notify       func(id, title, body string) // 发系统通知；测试里替换
+
+	readout     Readout
+	readoutIcon []byte // 当前菜单栏读数图片；nil = 没有读数
 }
 
 // newShell 创建外壳并初始化所有模块；post 把函数排到主线程（窗口里是 win.Update，测试里是队列）。
@@ -217,6 +231,7 @@ func (s *Shell) startMenuBar() error {
 	if err != nil {
 		return err
 	}
+	s.tray = tray
 	panel := mb.Panel(s)
 	height := panel.Height()
 	var fly *mygo.Window
@@ -259,8 +274,58 @@ func (s *Shell) startMenuBar() error {
 			s.showPanel()
 		}
 	})
-	s.tray = tray
+	if mb.Readout != nil {
+		r := task.NewRunner(s.post)
+		s.runners = append(s.runners, r)
+		s.readout = mb.Readout(s.setReadoutIcon)
+		s.readout.Init(r)
+		items := []string(nil)
+		if mb.ReadoutItems != nil {
+			items = mb.ReadoutItems()
+		}
+		s.readout.SetItems(items)
+	}
 	return nil
+}
+
+// setReadoutIcon 收下读数图片并更新菜单栏图标；png 为空表示清空读数。
+func (s *Shell) setReadoutIcon(png []byte) error {
+	s.readoutIcon = png
+	if !s.alerting {
+		s.applyIcon()
+	}
+	return nil
+}
+
+// SetMenuBar 更新菜单栏常驻读数段位（设置面板回调）。
+func (s *Shell) SetMenuBar(items []string) {
+	if s.readout != nil {
+		s.readout.SetItems(items)
+	}
+}
+
+// trayIcon 按优先级选菜单栏图标：失控提醒 > 读数图片 > 基础图标。
+func trayIcon(alerting bool, alertIcon, readoutIcon, base []byte) ([]byte, bool) {
+	if alerting && len(alertIcon) > 0 {
+		return alertIcon, false
+	}
+	if len(readoutIcon) > 0 {
+		return readoutIcon, true
+	}
+	return base, true
+}
+
+// applyIcon 把当前该显示的图标设到 tray 上。
+func (s *Shell) applyIcon() {
+	if s.tray == nil || s.opts.MenuBar == nil {
+		return
+	}
+	var alertIcon []byte
+	if s.opts.Alerts != nil {
+		alertIcon = s.opts.Alerts.Icon
+	}
+	png, template := trayIcon(s.alerting, alertIcon, s.readoutIcon, s.opts.MenuBar.Icon)
+	_ = s.tray.SetIcon(png, template)
 }
 
 // showPanel 弹出面板。弹出前先按菜单栏图标「现在」的位置重新摆一次：

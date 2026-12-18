@@ -47,6 +47,44 @@ func TestLoadSave(t *testing.T) {
 	}
 }
 
+func TestNormalizeMenuBar(t *testing.T) {
+	for _, tc := range []struct {
+		in, want []string
+	}{
+		{nil, nil},
+		{[]string{}, nil},
+		{[]string{"mem", "unknown", "cpu-temp", "net-up", "net-both", "mem"}, []string{"net-both", "cpu-temp", "mem"}},
+		{[]string{"net-down", "net-up"}, []string{"net-both"}},
+		{[]string{"cpu-usage", "mem"}, []string{"cpu-usage", "mem"}},
+		{[]string{"net-up"}, []string{"net-both"}},
+		{[]string{"net-down", "cpu-usage"}, []string{"net-both", "cpu-usage"}},
+	} {
+		got := NormalizeMenuBar(tc.in)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("NormalizeMenuBar(%v)=%v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestMenuBarRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	want := []string{MenuBarNetBoth, MenuBarCPUUsage, MenuBarCPUTemp, MenuBarMem}
+	if err := Save(path, Settings{MenuBar: want}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(path)
+	if err != nil || !reflect.DeepEqual(s.MenuBar, want) {
+		t.Fatalf("%+v %v", s, err)
+	}
+	// 空值不写进 JSON
+	if err := Save(path, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "{}\n" {
+		t.Fatalf("空 MenuBar 应省略：%q", b)
+	}
+}
+
 func TestUpdateKeepsOtherFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if _, err := Update(path, func(s *Settings) { s.Lang = "en" }); err != nil {

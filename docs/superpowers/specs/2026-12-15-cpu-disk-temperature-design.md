@@ -151,6 +151,8 @@ DiskTemp float64 // 内置 SSD 温度（°C），0 = 拿不到
 
 ### 菜单栏（后续变更的接口约定）
 
+> 已由 `2026-12-18-menu-bar-readout-design.md` 统一为多段组合器；段位设置以新 spec 的 `MenuBar []string` 为准。
+
 网速功能目前只有设计稿（`2026-12-15-menu-bar-net-rate-design.md`，状态待确认），代码尚未实现。其设计的 `Readout` 接口只有一个 `SetTitle` 回调；如果温度另起一个 `Readout`，两者会每秒互相覆盖。因此：
 
 - **菜单栏标题必须做成组合器**：网速段和温度段分别注册，任一变化时合成一次 `SetTitle`。网速那份 spec 需要相应修订（`Readout` 从「单一网速标题」改为「多段组合」）。

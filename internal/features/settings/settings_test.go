@@ -32,12 +32,13 @@ type harness struct {
 	loginErr error
 	system   i18n.Lang // 「跟随系统」时系统语言会解析成什么
 
-	fanState   corefan.State
-	fanErr     error
-	fanInstall int
-	fanRemove  int
-	fanPending func()
-	fanRun     func(func())
+	fanState     corefan.State
+	fanErr       error
+	fanInstall   int
+	fanRemove    int
+	fanPending   func()
+	fanRun       func(func())
+	menuBarCalls [][]string
 }
 
 func newHarness(t *testing.T, login Login) *harness {
@@ -54,6 +55,9 @@ func newHarness(t *testing.T, login Login) *harness {
 	h.fanRun = func(fn func()) { fn() }
 	h.p = New(Options{Path: h.path, FDA: func() sysenv.Access { return h.fda }, OpenFDA: func() { h.fdaOpens++ },
 		Login: login, Relaunch: func() { h.relaunch++ },
+		MenuBar: func(items []string) {
+			h.menuBarCalls = append(h.menuBarCalls, append([]string(nil), items...))
+		},
 		Resolve: func(choice string) i18n.Lang {
 			if choice == "" {
 				return h.system

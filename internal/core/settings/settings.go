@@ -20,6 +20,35 @@ type Settings struct {
 	RunawayOff bool `json:"runawayOff,omitempty"`
 	// Ignored 是用户选了「忽略这个命令」的命令，失控进程提醒不再报它们。
 	Ignored []Command `json:"ignored,omitempty"`
+	// MenuBar 是菜单栏常驻读数的段位 ID；空 = 全部关闭。
+	MenuBar []string `json:"menuBar,omitempty"`
+}
+
+// 菜单栏常驻读数的段位 ID。
+const (
+	MenuBarNetBoth  = "net-both"
+	MenuBarCPUUsage = "cpu-usage"
+	MenuBarCPUTemp  = "cpu-temp"
+	MenuBarMem      = "mem"
+)
+
+// NormalizeMenuBar 去重、忽略未知段位，并按显示顺序返回。
+// 网速现在固定显示上下行；旧版本保存的 net-down / net-up 归一成 net-both。
+func NormalizeMenuBar(items []string) []string {
+	has := map[string]bool{}
+	for _, id := range items {
+		has[id] = true
+	}
+	var out []string
+	if has[MenuBarNetBoth] || has["net-down"] || has["net-up"] {
+		out = append(out, MenuBarNetBoth)
+	}
+	for _, id := range []string{MenuBarCPUUsage, MenuBarCPUTemp, MenuBarMem} {
+		if has[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // Command 识别「同一个命令」：可执行文件路径 + 在跑的脚本（procargs.Script 的 key，可为空）。不按 PID，重启后照样认得。

@@ -52,6 +52,8 @@ type Options struct {
 	Alerts func(on bool)
 	// FanHelper 是风扇助手管理；nil 时不显示这一项。
 	FanHelper *FanHelper
+	// MenuBar 更新菜单栏常驻读数的段位（外壳立即启停）。
+	MenuBar func(items []string)
 }
 
 // Panel 是设置面板。
@@ -66,6 +68,9 @@ type Panel struct {
 	saveErr  string
 	alertsOn bool            // 失控进程提醒开着
 	ignored  []store.Command // 已忽略的命令
+
+	menuBar    []string // 菜单栏常驻读数段位
+	menuBarErr string
 
 	fanMu     sync.Mutex
 	fanStatus corefan.HelperStatus
@@ -86,6 +91,7 @@ func (p *Panel) Open() {
 	s, err := store.Load(p.o.Path)
 	p.lang, p.saveErr, p.loginErr = s.Lang, "", ""
 	p.alertsOn, p.ignored = !s.RunawayOff, s.Ignored
+	p.menuBar, p.menuBarErr = store.NormalizeMenuBar(s.MenuBar), ""
 	if err != nil {
 		p.saveErr = i18n.T("设置文件读不了，已按默认设置显示：") + err.Error()
 	}
@@ -131,6 +137,7 @@ func (p *Panel) View(c *ui.Context, open *bool) {
 			})
 			p.fdaRow(c, t)
 			p.langRow(c, t)
+			p.menuBarRow(c, t)
 			if p.o.FanHelper != nil {
 				p.fanHelperRow(c, t)
 			}
@@ -244,6 +251,58 @@ func (p *Panel) setLang(code string) {
 		return
 	}
 	p.lang, p.saveErr = code, ""
+}
+
+// menuBarRow：「菜单栏显示」——四个胶囊开关：网速（固定显示上下行）、CPU 占用、CPU 温度、内存占用。
+func (p *Panel) menuBarRow(c *ui.Context, t kit.Theme) {
+	row(c, t, "menubar", i18n.T("菜单栏显示"),
+		i18n.T("在菜单栏图标右侧常驻显示实时读数；每个指标为上下两行的小块，块间以竖线分隔，选得越多占用宽度越大"), false, func() {
+			if p.menuBarErr != "" {
+				ui.Text(c, p.menuBarErr).FontSize(kit.TextSecondary).TextColor(red).MaxLines(2).FillWidth()
+			}
+			has := map[string]bool{}
+			for _, id := range p.menuBar {
+				has[id] = true
+			}
+			ui.Row(c.Key("menubar-switches")).Wrap().Margin(8, 0, 0, 0).Gap(16).AlignItems(ui.Center).Children(func() {
+				for _, opt := range []struct{ id, label, switchLabel string }{
+					{store.MenuBarNetBoth, i18n.T("网速"), i18n.T("网速开关")},
+					{store.MenuBarCPUUsage, i18n.T("CPU 占用"), i18n.T("CPU 占用开关")},
+					{store.MenuBarCPUTemp, i18n.T("CPU 温度"), i18n.T("CPU 温度开关")},
+					{store.MenuBarMem, i18n.T("内存占用"), i18n.T("内存占用开关")},
+				} {
+					on := has[opt.id]
+					ui.Row(c.Key("menubar-opt-" + opt.id)).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, opt.label).FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
+						b := ui.ButtonBase(c.Key("menubar-switch-" + opt.id)).Label(opt.switchLabel)
+						b.Children(func() { switchView(c, on, false) })
+						id := opt.id
+						b.OnClick(func() { p.toggleMenuBar(id) })
+					})
+				}
+			})
+		}, func() {})
+}
+
+func (p *Panel) toggleMenuBar(id string) {
+	items := slices.Clone(p.menuBar)
+	if slices.Contains(items, id) {
+		items = slices.DeleteFunc(items, func(x string) bool { return x == id })
+	} else {
+		items = append(items, id)
+	}
+	p.saveMenuBar(store.NormalizeMenuBar(items))
+}
+
+func (p *Panel) saveMenuBar(items []string) {
+	if _, err := store.Update(p.o.Path, func(s *store.Settings) { s.MenuBar = items }); err != nil {
+		p.menuBarErr = i18n.T("保存设置失败：") + err.Error()
+		return
+	}
+	p.menuBar, p.menuBarErr = items, ""
+	if p.o.MenuBar != nil {
+		p.o.MenuBar(items)
+	}
 }
 
 func (p *Panel) fanHelperRow(c *ui.Context, t kit.Theme) {

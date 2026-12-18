@@ -107,11 +107,7 @@ func (s *Shell) refreshAlerts() {
 	n := len(a.Board.Report().Suspects)
 	if alerting := n > 0; alerting != s.alerting {
 		s.alerting = alerting
-		if alerting {
-			_ = s.tray.SetIcon(a.Icon, false)
-		} else {
-			_ = s.tray.SetIcon(s.opts.MenuBar.Icon, true)
-		}
+		s.applyIcon()
 	}
 	tip := s.opts.Name
 	if n > 0 && a.Tooltip != nil {
