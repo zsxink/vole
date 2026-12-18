@@ -102,7 +102,7 @@ func Run() error {
 			FDA:      func() sysenv.Access { return sysenv.Probe().FullDiskAccess },
 			OpenFDA:  func() { _ = mygo.Shell.OpenExternal(fdaSettingsURL) },
 			Login:    settings.Login{Enabled: l.Enabled, Set: l.Set, Disabled: l.Disabled},
-			Relaunch: mygo.App.Relaunch,
+			Relaunch: func() { mygo.App.Relaunch() },
 			FanHelper: &settings.FanHelper{
 				Status: func() fan.HelperStatus {
 					ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
