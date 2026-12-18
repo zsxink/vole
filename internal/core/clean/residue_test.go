@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -813,5 +814,107 @@ func TestResidueScansSystemLeftoversAndMicrosoftTemp(t *testing.T) {
 	}
 	if exists(rewards) {
 		t.Fatal("系统残留应被删除")
+	}
+}
+
+// 卸载残留里的 WebKit 临时目录可能带 sunlnk，删不掉也不该列表：不然清理时会交给 Finder 弹系统警告。
+func TestResidueSkipsUndeletableTempDir(t *testing.T) {
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.DarwinCache = filepath.Join(base, "C")
+	f.DarwinTemp = filepath.Join(base, "T")
+	for _, d := range []string{f.DarwinCache, f.DarwinTemp} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locked := filepath.Join(f.DarwinTemp, "com.apple.WebKit.GPU+com.gone.webkit")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "blob"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/usr/bin/chflags", "uchg", locked).CombinedOutput(); err != nil {
+		t.Fatalf("设置 uchg：%v %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("/usr/bin/chflags", "-R", "nouchg", base).Run() })
+
+	res := scanAll(t, f)
+	if it, ok := find(res, "residue.bundles:"+locked); ok {
+		t.Fatalf("被标记为不能删除的目录不该列出：%+v", it)
+	}
+}
+
+// 系统级残留的属主常是 root、权限 0700（如 /Library/Application Support 下的 helper 数据目录）：
+// 普通用户读不了不是缺完全磁盘访问（FDA 也不给 root 权限），清理本来就走管理员授权，
+// 应该保留可勾选、大小标未知，而不是被 BlockFDA 拦住。
+func TestResidueAdminLeftoverUnreadableNotFDA(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录权限限制")
+	}
+	f := newFakeEnv(t)
+	writeApp(t, f.AppRoots[0], "Installed.app", "com.installed.app")
+	rtemp := func(name string) string {
+		d := filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			d = real
+		}
+		return d
+	}
+	roots := leftovers.Roots{Library: rtemp("Library"), LocalBin: rtemp("bin"), Receipts: rtemp("receipts")}
+	f.LeftoverRoots = &roots
+	dir := filepath.Join(roots.Library, "Application Support", "dev.linker.helper")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "data"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	it := mustFind(t, scanAll(t, f), "residue.bundles:"+dir)
+	if it.Block == BlockFDA || it.Blocked != "" {
+		t.Fatalf("读不了是因为属主是 root，不该标成需要完全磁盘访问：%+v", it)
+	}
+	if !it.NeedsAdmin {
+		t.Fatalf("系统级残留应标 NeedsAdmin：%+v", it)
+	}
+	if !it.SizeUnknown {
+		t.Fatalf("大小读不到应标 SizeUnknown（界面显示「—」）：%+v", it)
+	}
+}
+
+// 用户目录里读不了的项（如 TCC 保护的容器）仍然按缺完全磁盘访问拦住。
+func TestUserItemUnreadableStillNeedsFDA(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录权限限制")
+	}
+	f := newFakeEnv(t)
+	dir := filepath.Join(f.Home, "Library", "Logs", "Unreadable")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "log"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	it := mustFind(t, scanAll(t, f), "logs.user:~/Library/Logs/Unreadable")
+	if it.Block != BlockFDA || !it.SizeUnknown {
+		t.Fatalf("用户目录读不了应标 BlockFDA + SizeUnknown：%+v", it)
 	}
 }

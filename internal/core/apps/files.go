@@ -97,6 +97,9 @@ func (f *finder) add(p string, kind Kind, extra string) {
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
 		return
 	}
+	if kind != KindSystem && fsops.UndeletableInfo(info) {
+		return // 标了 sunlnk / uchg 的删不掉，别列进清单（系统级项只展示，不受影响）
+	}
 	if kind != KindSystem {
 		if f.rootDir(p) || independentCLI(p, f.env.Home) || protectedForUninstall(p, f.env.Home) || containerStub(p) {
 			return

@@ -750,3 +750,22 @@ func TestCleanLeftoversReportsFullDiskAccess(t *testing.T) {
 		t.Fatalf("原因应提示完全磁盘访问：%q", res[0].Reason)
 	}
 }
+
+// WebKit 的临时目录带 sunlnk，rename 一律 EPERM；不能列进卸载清单，否则会交给 Finder 弹系统警告。
+func TestFilesSkipsUndeletableTempDir(t *testing.T) {
+	f := newFake(t)
+	mkApp(t, f.apps()+"/Foo.app", "com.foo.app", nil)
+	locked := filepath.Join(f.DarwinTemp, "com.apple.WebKit.GPU+com.foo.app")
+	write(t, filepath.Join(locked, "blob"), "x")
+	if out, err := exec.Command("/usr/bin/chflags", "uchg", locked).CombinedOutput(); err != nil {
+		t.Fatalf("设置 uchg：%v %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("/usr/bin/chflags", "-R", "nouchg", f.DarwinTemp).Run() })
+
+	list := must(List(context.Background(), f.Env, ListOptions{}))
+	for _, file := range Files(context.Background(), f.Env, byName(list)["Foo.app"], list) {
+		if file.Path == locked {
+			t.Fatalf("不能列出被标记为不能删除的目录：%+v", file)
+		}
+	}
+}

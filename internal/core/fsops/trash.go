@@ -32,6 +32,30 @@ type TrashEnv struct {
 // 交给 Finder 兜底也只会被拒绝并弹权限框、等到超时，所以直接给可操作的提示。
 var ErrFullDiskAccess = errors.New(i18n.T("这个目录受 macOS 保护，需要完全磁盘访问才能移走。到「系统设置 › 隐私与安全性 › 完全磁盘访问」里打开 Vole 后重试。"))
 
+// ErrUndeletable 是路径被文件标志标成不能删除。内核直接 EPERM，交给 Finder 也只会弹「macOS 需要它」
+// 再卡到超时，所以不兜底。
+var ErrUndeletable = errors.New(i18n.T("被 macOS 标记为不能删除"))
+
+// Undeletable 报告路径是否被文件标志标成不能删除：SF_NOUNLINK（sunlnk，WebKit 的临时目录就是这样）、
+// SF_IMMUTABLE（schg）或 UF_IMMUTABLE（uchg，用户锁定的目录）。这些项 rename(2)/unlink(2) 一律 EPERM，
+// 换谁都删不掉，macOS 会自己回收。
+func Undeletable(p string) bool {
+	info, err := os.Lstat(p)
+	if err != nil {
+		return false
+	}
+	return UndeletableInfo(info)
+}
+
+// UndeletableInfo 和 Undeletable 一样，但用调用方已经拿到的 Lstat 结果，少一次系统调用。
+func UndeletableInfo(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	return st.Flags&(unix.SF_NOUNLINK|unix.SF_IMMUTABLE|unix.UF_IMMUTABLE) != 0
+}
+
 // MoveToTrash 把路径移到废纸篓（用户内容用这个，删错了能找回）。调用方先校验路径；
 // 同一磁盘上用 renameatx_np(RENAME_EXCL) 改名进废纸篓，绝不覆盖废纸篓里的同名项；不行再用 Finder 兜底。
 func MoveToTrash(ctx context.Context, env TrashEnv, p string) error {
@@ -43,7 +67,7 @@ func moveToTrash(ctx context.Context, env TrashEnv, p string, finder func(contex
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrFullDiskAccess) || !env.Finder {
+	if errors.Is(err, ErrFullDiskAccess) || errors.Is(err, ErrUndeletable) || !env.Finder {
 		return err
 	}
 	return finder(ctx, p)
@@ -69,6 +93,9 @@ func moveToTrashViaFilesystem(env TrashEnv, absPath string) error {
 			return nil
 		}
 		if err != syscall.EEXIST {
+			if Undeletable(absPath) {
+				return ErrUndeletable
+			}
 			if protectedDataPath(env.Home, absPath) && (errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)) {
 				return ErrFullDiskAccess
 			}

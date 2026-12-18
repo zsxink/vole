@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"vole/internal/core/fsops"
 	"vole/internal/core/leftovers"
 	"vole/internal/i18n"
 )
@@ -331,6 +332,9 @@ func residueCandidates(ctx context.Context, env *Env) ([]Candidate, error) {
 			isDir, isFile := info.IsDir(), info.Mode().IsRegular()
 			if !isDir && !isFile {
 				continue
+			}
+			if fsops.UndeletableInfo(info) {
+				continue // WebKit 临时目录带 sunlnk：删不掉，还会把 Finder 卡住
 			}
 			if root.kind == residuePlain && (root.rel == ".config" || root.rel == ".cache" || root.rel == ".local/share") && !isDir {
 				continue // XDG 配置目录里的散文件（p10k *.zwc 等）常带点号，不是 app 数据

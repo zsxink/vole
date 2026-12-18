@@ -205,6 +205,12 @@ func measure(ctx context.Context, env *Env, r *Rule, c Candidate, blocked block,
 	}
 	if err != nil && errors.Is(err, fs.ErrPermission) {
 		if item.Size == 0 {
+			if c.NeedsAdmin {
+				// 系统级残留（/Library 下属主是 root 的目录等）普通用户读不了，不是缺完全磁盘访问：
+				// FDA 不给 root 权限，清理本来就走管理员授权，不拦住，大小标未知。
+				item.SizeUnknown = true
+				return item, true, ""
+			}
 			item.Blocked, item.Block, item.SizeUnknown = i18n.T("需要完全磁盘访问"), BlockFDA, true
 			return item, true, ""
 		}

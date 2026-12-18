@@ -328,6 +328,7 @@ var en = map[string]string{
 	"废纸篓可被其他用户写入":              "The Trash is writable by other users",
 	"移到废纸篓超时":                  "Timed out moving to Trash",
 	"移到废纸篓失败：%s":               "Couldn't move to Trash: %s",
+	"被 macOS 标记为不能删除":          "Marked by macOS as undeletable",
 	"无法解析 CPU 时间 %q":           "Can't parse CPU time %q",
 	"系统关键进程，不能结束":              "Critical system process; can't be ended",
 	"进程已经退出":                   "The process has already exited",
