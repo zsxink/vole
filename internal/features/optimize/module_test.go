@@ -24,6 +24,10 @@ type fakeBackend struct {
 	runs      [][]core.Check
 	runReport *core.Report
 	logDir    string
+
+	repairGate   chan struct{}
+	repairResult map[string]core.RepairOutcome
+	repairCalls  []string
 }
 
 func (f *fakeBackend) Check(ctx context.Context, progress func(string, bool)) ([]core.Check, error) {
@@ -64,6 +68,29 @@ func (f *fakeBackend) Run(ctx context.Context, checks []core.Check, progress fun
 }
 
 func (f *fakeBackend) LogDir() string { return f.logDir }
+
+func (f *fakeBackend) RestartRepair(ctx context.Context, id string) core.RepairOutcome {
+	f.mu.Lock()
+	f.repairCalls = append(f.repairCalls, id)
+	f.mu.Unlock()
+	if f.repairGate != nil {
+		select {
+		case <-f.repairGate:
+		case <-ctx.Done():
+			return core.RepairOutcome{Status: core.RepairFailed}
+		}
+	}
+	if o, ok := f.repairResult[id]; ok {
+		return o
+	}
+	return core.RepairOutcome{Status: core.RepairRefreshed}
+}
+
+func (f *fakeBackend) repairCallIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.repairCalls...)
+}
 
 func chk(id string, status core.Status, size int64, note string) core.Check {
 	task, ok := core.TaskByID(id)
@@ -222,6 +249,88 @@ func TestCheckCancelAndError(t *testing.T) {
 	h2.drain(100 * time.Millisecond)
 	if h2.m.phase != phaseHome || h2.m.scanErr == nil {
 		t.Fatalf("检查失败后 = %v %v", h2.m.phase, h2.m.scanErr)
+	}
+}
+
+func TestRestartRepairFlow(t *testing.T) {
+	be := &fakeBackend{
+		checks:       []core.Check{chk("cache_refresh", core.StatusUnchanged, 0, "")},
+		repairGate:   make(chan struct{}),
+		repairResult: map[string]core.RepairOutcome{"spotlight": {Status: core.RepairFailed}},
+	}
+	h := newHarness(t, be)
+	h.m.startCheck()
+	h.drain(100 * time.Millisecond)
+	h.m.restartRepair("input_method")
+	h.drain(30 * time.Millisecond)
+	if !h.m.repairBusy["input_method"] {
+		t.Fatal("重启中应 busy")
+	}
+	h.m.restartRepair("input_method")
+	if ids := be.repairCallIDs(); len(ids) != 1 || ids[0] != "input_method" {
+		t.Fatalf("busy 时重复点击应忽略：%v", ids)
+	}
+	close(be.repairGate)
+	h.drain(100 * time.Millisecond)
+	if h.m.repairBusy["input_method"] || h.m.repairs["input_method"].Status != core.RepairRefreshed {
+		t.Fatalf("完成后状态 = busy:%v repairs:%+v", h.m.repairBusy, h.m.repairs)
+	}
+	h.m.restartRepair("spotlight")
+	h.drain(100 * time.Millisecond)
+	if h.m.repairs["spotlight"].Status != core.RepairFailed {
+		t.Fatalf("spotlight 失败 = %+v", h.m.repairs)
+	}
+}
+
+func TestRestartRepairReset(t *testing.T) {
+	// finish 取消在途任务并清空
+	be := &fakeBackend{
+		checks:     []core.Check{chk("cache_refresh", core.StatusUnchanged, 0, "")},
+		repairGate: make(chan struct{}),
+	}
+	h := newHarness(t, be)
+	h.m.startCheck()
+	h.drain(100 * time.Millisecond)
+	h.m.restartRepair("input_method")
+	h.drain(30 * time.Millisecond)
+	h.m.finish()
+	close(be.repairGate)
+	h.drain(100 * time.Millisecond)
+	if len(h.m.repairs) != 0 || len(h.m.repairBusy) != 0 {
+		t.Fatalf("finish 后未清空：%+v %+v", h.m.repairs, h.m.repairBusy)
+	}
+
+	// closeResults 清空
+	be2 := &fakeBackend{
+		checks:     []core.Check{chk("cache_refresh", core.StatusUnchanged, 0, "")},
+		repairGate: make(chan struct{}),
+	}
+	h2 := newHarness(t, be2)
+	h2.m.startCheck()
+	h2.drain(100 * time.Millisecond)
+	h2.m.restartRepair("notifications")
+	h2.drain(30 * time.Millisecond)
+	h2.m.closeResults()
+	close(be2.repairGate)
+	h2.drain(100 * time.Millisecond)
+	if len(h2.m.repairs) != 0 || len(h2.m.repairBusy) != 0 {
+		t.Fatalf("closeResults 后未清空：%+v %+v", h2.m.repairs, h2.m.repairBusy)
+	}
+
+	// 重新检查完成时清空
+	be3 := &fakeBackend{checks: []core.Check{chk("cache_refresh", core.StatusUnchanged, 0, "")}}
+	h3 := newHarness(t, be3)
+	h3.m.startCheck()
+	h3.drain(100 * time.Millisecond)
+	h3.m.restartRepair("universal_clipboard")
+	h3.drain(100 * time.Millisecond)
+	if h3.m.repairs["universal_clipboard"].Status != core.RepairRefreshed {
+		t.Fatalf("应先成功：%+v", h3.m.repairs)
+	}
+	h3.m.startCheck()
+	h3.drain(100 * time.Millisecond)
+	if len(h3.m.repairs) != 0 || len(h3.m.repairBusy) != 0 {
+		t.Fatalf("重新检查后未清空：%+v %+v", h3.m.repairs, h3.m.repairBusy)
 	}
 }
 

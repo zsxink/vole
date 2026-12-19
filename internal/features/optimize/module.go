@@ -23,6 +23,8 @@ type Backend interface {
 	// Run 按清单执行；ctx 取消后当前这一项做完就停。
 	Run(ctx context.Context, checks []core.Check, progress func(done, total int, o core.Outcome)) *core.Report
 	LogDir() string
+	// RestartRepair 重启用户级服务；只影响当前用户，不需要管理员权限。
+	RestartRepair(ctx context.Context, id string) core.RepairOutcome
 }
 
 // NewBackend 是本机的真实数据源（core/optimize）。
@@ -46,6 +48,10 @@ func (b coreBackend) Run(ctx context.Context, checks []core.Check, progress func
 
 func (b coreBackend) LogDir() string { return b.env.LogDir }
 
+func (b coreBackend) RestartRepair(ctx context.Context, id string) core.RepairOutcome {
+	return core.RestartRepair(ctx, b.env, id)
+}
+
 type errBackend struct{ err error }
 
 func (b errBackend) Check(context.Context, func(string, bool)) ([]core.Check, error) {
@@ -55,6 +61,9 @@ func (b errBackend) Run(context.Context, []core.Check, func(int, int, core.Outco
 	return &core.Report{}
 }
 func (b errBackend) LogDir() string { return "" }
+func (b errBackend) RestartRepair(context.Context, string) core.RepairOutcome {
+	return core.RepairOutcome{Status: core.RepairFailed}
+}
 
 type phase int
 
@@ -81,6 +90,9 @@ type Module struct {
 	expanded map[string]bool // 任务 ID → 是否展开
 	confirm  bool            // 确认框是否打开
 
+	repairs    map[string]core.RepairOutcome // 修复项 ID → 最近一次结果
+	repairBusy map[string]bool               // 修复项 ID → 是否正在重启
+
 	plan       []core.Check // 正在执行的清单
 	runDone    int
 	runFreed   int64
@@ -96,11 +108,13 @@ var _ module.FullPage = (*Module)(nil)
 // New 创建优化模块。
 func New(be Backend) *Module {
 	return &Module{
-		be:       be,
-		theme:    kit.Teal(),
-		sel:      map[string]bool{},
-		expanded: map[string]bool{},
-		openPath: func(p string) { _ = mygo.Shell.OpenPath(p) },
+		be:         be,
+		theme:      kit.Teal(),
+		sel:        map[string]bool{},
+		expanded:   map[string]bool{},
+		repairs:    map[string]core.RepairOutcome{},
+		repairBusy: map[string]bool{},
+		openPath:   func(p string) { _ = mygo.Shell.OpenPath(p) },
 	}
 }
 
@@ -150,6 +164,7 @@ func (m *Module) onCheckEvent(e checkEvent) {
 		m.phase, m.scanErr = phaseHome, e.err
 		return
 	}
+	m.resetRepairs()
 	m.checks = e.checks
 	m.expanded = map[string]bool{}
 	m.recommend()
@@ -165,6 +180,45 @@ func (m *Module) cancelCheck() {
 // closeResults 关掉结果页回首屏（结果丢弃，下次重新检查）。
 func (m *Module) closeResults() {
 	m.phase, m.checks, m.confirm, m.scanErr = phaseHome, nil, false, nil
+	m.resetRepairs()
+}
+
+// ── 快速修复 ──
+
+// resetRepairs 取消在途修复并清空修复状态。
+func (m *Module) resetRepairs() {
+	if m.tasks != nil {
+		for _, id := range core.RepairIDs() {
+			m.tasks.Cancel("repair-" + id)
+		}
+	}
+	m.repairs = map[string]core.RepairOutcome{}
+	m.repairBusy = map[string]bool{}
+}
+
+// restartRepair 重启指定用户级服务；同一项在途时忽略重复点击。
+func (m *Module) restartRepair(id string) {
+	if m.repairs == nil {
+		m.repairs = map[string]core.RepairOutcome{}
+	}
+	if m.repairBusy == nil {
+		m.repairBusy = map[string]bool{}
+	}
+	if m.repairBusy[id] {
+		return
+	}
+	m.repairBusy[id] = true
+	be := m.be
+	task.Go(m.tasks, "repair-"+id, func(ctx context.Context) (core.RepairOutcome, error) {
+		return be.RestartRepair(ctx, id), nil
+	}, func(o core.RepairOutcome, err error) {
+		delete(m.repairBusy, id)
+		if err != nil {
+			m.repairs[id] = core.RepairOutcome{Status: core.RepairFailed}
+			return
+		}
+		m.repairs[id] = o
+	})
 }
 
 // ── 勾选 ──
@@ -265,6 +319,7 @@ func (m *Module) finish() {
 	m.sel, m.expanded = map[string]bool{}, map[string]bool{}
 	m.confirm, m.cancelling = false, false
 	m.runDone, m.runFreed = 0, 0
+	m.resetRepairs()
 }
 
 func contains(ss []string, s string) bool {
