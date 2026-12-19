@@ -208,6 +208,18 @@ func (m *Module) cancelScan() {
 	m.phase, m.running = phaseHome, nil
 }
 
+// OpenAITools 从 Logo 菜单进入 AI 工具清理页：首屏/结果页直接进入，扫描中先取消扫描；AI 阶段和清理/完成页无操作。
+func (m *Module) OpenAITools() {
+	switch m.phase {
+	case phaseHome, phaseResults:
+		m.openAI()
+	case phaseScanning:
+		m.tasks.Cancel("scan")
+		m.phase, m.running = phaseHome, nil
+		m.openAI()
+	}
+}
+
 // openAI 进入 AI 工具清理与维护页；只在首屏和结果页可用。
 func (m *Module) openAI() {
 	if m.phase != phaseHome && m.phase != phaseResults {

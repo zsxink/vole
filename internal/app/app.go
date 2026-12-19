@@ -3,22 +3,30 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
+	"golang.org/x/sys/unix"
 
 	core "vole/internal/core/analyze"
 	"vole/internal/core/analyze/mole"
 	"vole/internal/core/binloc"
+	"vole/internal/core/desktopicons"
+	"vole/internal/core/doctor"
+	"vole/internal/core/externaldisplay"
 	"vole/internal/core/fan"
 	"vole/internal/core/fsops"
+	"vole/internal/core/keepawake"
 	"vole/internal/core/procs"
 	"vole/internal/core/runaway"
 	corestore "vole/internal/core/settings"
+	"vole/internal/core/speedtest"
 	corestatus "vole/internal/core/status"
 	"vole/internal/core/status/btbattery"
 	"vole/internal/core/status/hw"
@@ -33,6 +41,7 @@ import (
 	"vole/internal/features/settings"
 	"vole/internal/features/status"
 	"vole/internal/features/statusui"
+	"vole/internal/features/tools"
 	"vole/internal/i18n"
 	"vole/internal/module"
 	"vole/internal/shell"
@@ -78,13 +87,36 @@ func Run() error {
 
 	// 新增功能 = 在这里加一行
 	fanMgr := fan.NewManager(fan.DefaultManagerOptions())
+	cleanMod := clean.New(clean.NewBackend())
 	modules := []module.Module{
-		clean.New(clean.NewBackend()),
+		cleanMod,
 		apps.New(apps.NewBackend()),
 		optimize.New(optimize.NewBackend()),
 		analyze.New(src, env),
 		status.New(stat, procs.PS{}).WithRunaway(board, ignore).WithFan(fanMgr),
 	}
+	// Logo 菜单和菜单栏快捷按钮共用的工具后端
+	var toolsInst atomic.Pointer[tools.Tools]
+	keepAwake := keepawake.New(keepawake.Options{
+		Keep: func(display bool, reason string) func() { return mygo.Power.KeepAwake(reason, display) },
+		OnChange: func() {
+			if ti := toolsInst.Load(); ti != nil {
+				ti.Refresh()
+			}
+		},
+	})
+	desktopIcons := desktopicons.New(nil)
+	extDisplay := externaldisplay.New(externaldisplay.Options{
+		List: func() []externaldisplay.Display {
+			var out []externaldisplay.Display
+			for _, d := range mygo.Screen.Displays() {
+				out = append(out, externaldisplay.Display{ID: uint32(d.ID), Internal: d.Internal})
+			}
+			return out
+		},
+		StatePath: filepath.Join(filepath.Dir(prefsPath), "external-displays.json"),
+	})
+	speed := speedtest.New(nil)
 	// 开发 / 实测用：VOLE_START_TAB=status 启动时直接停在状态 tab
 	start := "clean"
 	if v := os.Getenv("VOLE_START_TAB"); v != "" {
@@ -93,7 +125,22 @@ func Run() error {
 	bar := &shell.MenuBar{Icon: menubar.TrayIcon, Width: menubar.Width,
 		Panel: func(ctl shell.Controller) shell.Panel {
 			return menubar.New(menubar.Options{Source: stat, Host: ctl, Login: loginItem(),
-				Freed: func() fsops.Freed { return fsops.ReadFreed(logDir) }, Ports: sysenv.HardwarePorts, Runaway: board})
+				Freed: func() fsops.Freed { return fsops.ReadFreed(logDir) }, Ports: sysenv.HardwarePorts, Runaway: board,
+				Quick: func() []menubar.Quick {
+					ti := toolsInst.Load()
+					if ti == nil {
+						return nil
+					}
+					return []menubar.Quick{
+						{Key: "keep", Tip: i18n.T("常亮"), Icon: tools.KeepIcon, On: ti.KeepAwakeOn(), OnClick: ti.ToggleKeepAwake},
+						{Key: "clean", Tip: i18n.T("清洁屏幕"), Icon: tools.CleanScreenIcon, On: ti.CleanScreenActive(), OnClick: func() { ti.StartCleanScreen(2 * time.Minute) }},
+						{Key: "desktop", Tip: i18n.T("隐藏桌面"), Icon: tools.DesktopIcon, On: ti.DesktopHidden(), OnClick: ti.ToggleDesktop},
+						{Key: "speed", Tip: i18n.T("测速"), Icon: tools.NetworkIcon, OnClick: func() {
+							ctl.ShowMain("")
+							ti.OpenNetwork()
+						}},
+					}
+				}})
 		},
 		Readout: func(setIcon func([]byte) error) shell.Readout { return menubar.NewReadout(setIcon) },
 		ReadoutItems: func() []string {
@@ -121,9 +168,89 @@ func Run() error {
 			},
 		})
 	}
+	toolsOpts := func(ctl shell.Controller) shell.Tools {
+		ti := tools.New(tools.Options{
+			Version:         Version,
+			Controller:      ctl,
+			KeepAwake:       keepAwake,
+			DesktopIcons:    desktopIcons,
+			ExternalDisplay: extDisplay,
+			SpeedTest:       speed,
+			Fan:             fanMgr,
+			Snapshot:        func(ctx context.Context) (corestatus.Snapshot, error) { return firstSnapshot(ctx, stat) },
+			DoctorInput: func(ctx context.Context) doctor.Input {
+				s, _ := corestore.Load(prefsPath)
+				snap, snapErr := firstSnapshot(ctx, stat)
+				sip, fv := doctor.DefaultSystemStatus(ctx)
+				return doctor.Input{
+					Version:        Version,
+					Now:            time.Now(),
+					Snapshot:       snap,
+					HasSnapshot:    snapErr == nil,
+					FDA:            sysenv.Probe().FullDiskAccess,
+					LogDir:         logDir,
+					LogWritable:    dirWritable(logDir),
+					Language:       string(i18n.Current()),
+					RunawayEnabled: !s.RunawayOff,
+					RunawayCount:   len(board.Report().Suspects),
+					SIP:            sip,
+					FileVault:      fv,
+				}
+			},
+			OpenAI: func() {
+				ctl.ShowMain("clean")
+				cleanMod.OpenAITools()
+			},
+			OpenLog: func() {
+				_ = os.MkdirAll(logDir, 0o755)
+				_ = mygo.Shell.OpenPath(logDir)
+			},
+			OpenFDA: func() { _ = mygo.Shell.OpenExternal(fdaSettingsURL) },
+		})
+		toolsInst.Store(ti)
+		// 启动后恢复上次异常退出时留下的外屏关闭状态
+		go func() { _ = extDisplay.Restore() }()
+		ti.RefreshDesktop()
+		return ti
+	}
 	// 退出前关掉风扇连接：helper 收到 EOF 会恢复自动。
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { fanMgr.Close() })
-	return shell.Run(shell.Options{Name: "Vole", Version: Version, Modules: modules, DefaultID: start, MenuBar: bar, Settings: prefs, Alerts: alerts})
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		if ti := toolsInst.Load(); ti != nil {
+			ti.OnQuit()
+		}
+		fanMgr.Close()
+	})
+	return shell.Run(shell.Options{Name: "Vole", Version: Version, Modules: modules, DefaultID: start, MenuBar: bar, Settings: prefs, Alerts: alerts, Tools: toolsOpts})
+}
+
+// firstSnapshot 从共享状态源取第一帧（最多等 5 秒），取到就停。
+func firstSnapshot(ctx context.Context, src corestatus.Source) (corestatus.Snapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var got corestatus.Snapshot
+	var ok bool
+	err := src.Watch(ctx, time.Second, func(s corestatus.Snapshot) {
+		if !ok {
+			got, ok = s, true
+			cancel()
+		}
+	})
+	if ok {
+		return got, nil
+	}
+	if err == nil || errors.Is(err, context.Canceled) {
+		err = errors.New(i18n.T("没有读到系统状态"))
+	}
+	return corestatus.Snapshot{}, err
+}
+
+// dirWritable 报告目录存在且可写。
+func dirWritable(dir string) bool {
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	return unix.Access(dir, unix.W_OK) == nil
 }
 
 // fdaSettingsURL 打开「系统设置 › 隐私与安全性 › 完全磁盘访问」。

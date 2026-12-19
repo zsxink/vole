@@ -85,6 +85,17 @@ type Options struct {
 	Ports  func() map[string]string // 网卡 → 硬件端口名（第一次弹出时读一次）
 	// Runaway 是失控进程巡检的当前结果（外壳在后台巡检）；有可疑进程时面板顶部提醒、高占用进程里加标签。可为 nil。
 	Runaway *runaway.Board
+	// Quick 是底部一排快捷按钮（常亮、清洁屏幕、隐藏桌面、测速），在「设置」后面。可为 nil。
+	Quick func() []Quick
+}
+
+// Quick 是底部一个快捷图标按钮；On = 开关打开（绿底），Disabled = 置灰。
+type Quick struct {
+	Key, Tip string
+	Icon     *ui.SVG
+	On       bool
+	Disabled bool
+	OnClick  func()
 }
 
 // Panel 是面板。
@@ -577,6 +588,11 @@ func (p *Panel) tools(c *ui.Context, t kit.Theme) {
 			p.iconButton(c, t, "open", openIcon, i18n.T("打开 Vole"), false, false, func() { p.o.Host.ShowMain("") })
 			p.iconButton(c, t, "clean", cleanIcon, i18n.T("扫描清理"), false, false, func() { p.o.Host.ShowMain("clean") })
 			p.iconButton(c, t, "settings", gearIcon, i18n.T("设置"), false, false, p.o.Host.OpenSettings)
+			if p.o.Quick != nil {
+				for _, q := range p.o.Quick() {
+					p.iconButton(c, t, "quick-"+q.Key, q.Icon, q.Tip, q.On, q.Disabled, q.OnClick)
+				}
+			}
 			ui.Spacer(c)
 			p.loginButton(c, t)
 			p.iconButton(c, t, "quit", quitIcon, i18n.T("退出 Vole"), false, false, p.o.Host.Quit)

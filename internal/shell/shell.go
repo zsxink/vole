@@ -33,6 +33,16 @@ type Options struct {
 	Settings func(ctl Controller) Settings
 	// Alerts 非空时（且有菜单栏）：后台巡检失控进程，提醒见 alerts.go。
 	Alerts *Alerts
+	// Tools 非空时：顶栏 Logo 变成菜单按钮，菜单内容由 Tools 画。
+	Tools func(ctl Controller) Tools
+}
+
+// Tools 是 Logo 下拉菜单（保持常亮、清洁屏幕、工具面板等）。
+type Tools interface {
+	Toggle()                               // 点 Logo：开/关菜单
+	Close()                                // 关菜单和弹层（切 tab、打开设置、隐藏主窗口时）
+	View(c *ui.Context, anchor ui.Element) // 在主窗口上画菜单/弹层；anchor 是 Logo 按钮
+	OnQuit()                               // 退出前收尾（退出清洁屏幕、恢复外显等）
 }
 
 // Settings 是设置面板：Open 在每次打开前重新读状态，View 在打开时画遮罩和面板（open 置 false 即关闭）。
@@ -74,6 +84,7 @@ type Controller interface {
 	OpenSettings()             // 打开主窗口并弹出设置面板
 	SetAlerts(on bool)         // 打开 / 关闭失控进程提醒
 	SetMenuBar(items []string) // 更新菜单栏常驻读数段位
+	Redraw()                   // 请求重画主窗口与菜单栏面板
 	Quit()
 }
 
@@ -106,6 +117,8 @@ type Shell struct {
 
 	settings     Settings
 	settingsOpen bool
+	tools        Tools
+	logoEl       ui.Element
 
 	// 失控进程提醒（alerts.go）
 	alertTasks   *task.Runner
@@ -136,11 +149,15 @@ func newShell(opts Options, post func(func())) *Shell {
 	if opts.Settings != nil {
 		s.settings = opts.Settings(s)
 	}
+	if opts.Tools != nil {
+		s.tools = opts.Tools(s)
+	}
 	return s
 }
 
 // switchTo 切 tab：先让旧模块停下只在可见时才跑的东西，再激活新模块。
 func (s *Shell) switchTo(i int, m module.Module) {
+	s.closeTools()
 	s.opts.Modules[s.active].OnDeactivate()
 	s.active = i
 	m.OnActivate()
@@ -220,6 +237,7 @@ func Run(opts Options) error {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		if s != nil {
 			s.quitting = true
+			s.quitTools()
 			s.close()
 		}
 	})
@@ -383,6 +401,7 @@ func (s *Shell) markHidden() {
 	}
 	s.visible = false
 	s.settingsOpen = false
+	s.closeTools()
 	s.opts.Modules[s.active].OnDeactivate()
 }
 
@@ -426,6 +445,7 @@ func (s *Shell) ensureWindow() *mygo.Window {
 
 // ShowMain 显示主窗口（关了就重新建出来，恢复 Dock 图标），tab 非空时切过去。面板会先收起。
 func (s *Shell) ShowMain(tab string) {
+	s.closeTools()
 	if s.quitting || !mygo.App.IsReady() {
 		return // 退出中不再建窗；测试里没有原生窗口，只画界面
 	}
@@ -454,6 +474,7 @@ func (s *Shell) ShowMain(tab string) {
 
 // OpenSettings 打开设置面板：主窗口关了就重新建出来（面板画在主窗口里）。
 func (s *Shell) OpenSettings() {
+	s.closeTools()
 	if s.settings == nil || s.quitting {
 		return
 	}
@@ -503,6 +524,23 @@ func appMenu(openSettings func()) *mygo.Menu {
 // Quit 退出 Vole（面板里的「退出」）。
 func (s *Shell) Quit() { mygo.App.Quit() }
 
+// Redraw 请求重画主窗口和菜单栏面板（Tools 后台任务完成后调用）。
+func (s *Shell) Redraw() { s.post(func() { s.redraw() }) }
+
+// closeTools 关掉 Logo 菜单和弹层（没装 Tools 时无操作）。
+func (s *Shell) closeTools() {
+	if s.tools != nil {
+		s.tools.Close()
+	}
+}
+
+// quitTools 退出前让 Tools 收尾。
+func (s *Shell) quitTools() {
+	if s.tools != nil {
+		s.tools.OnQuit()
+	}
+}
+
 // View 画整个窗口：主题背景 + 顶栏 + 当前模块。
 func (s *Shell) View(c *ui.Context) {
 	if s == nil || len(s.opts.Modules) == 0 {
@@ -527,6 +565,9 @@ func (s *Shell) View(c *ui.Context) {
 			}
 			// 每个模块用自己的 key，切 tab 时各自的控件状态（滚动位置等）互不干扰
 			ui.Box(c.Key("module-" + m.ID())).Grow(1).FillWidth().MinHeight(0).Children(func() { m.View(c) })
+			if s.tools != nil {
+				s.tools.View(c, s.logoEl) // 打开时盖在整个窗口上
+			}
 			if s.settings != nil {
 				s.settings.View(c, &s.settingsOpen) // 打开时盖在整个窗口上
 			}
@@ -539,7 +580,11 @@ func (s *Shell) topBar(c *ui.Context, t kit.Theme) {
 	ui.Box(c.Key("topbar")).FillWidth().Height(kit.TopBarH).Shrink(0).Children(func() {
 		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).DragWindow()
 		ui.Row(c.Key("tabs")).Attach(ui.AnchorTop, ui.AnchorTop).Top(35).Height(kit.TabH + 8).Padding(4).Gap(2).Radius(kit.TabH/2 + 4).Background(t.TabBar).Children(func() {
-			logo(c)
+			if s.tools != nil {
+				s.logoEl = logoButton(c, s.tools.Toggle)
+			} else {
+				logo(c)
+			}
 			for i, m := range s.opts.Modules {
 				tab := ui.ButtonBase(c.Key("tab-"+m.ID())).Label(m.Title()).Height(kit.TabH).Padding(0, 18).Radius(kit.TabH / 2).FontSize(kit.TextBody).TextColor(t.Muted)
 				if i == s.active {
@@ -579,4 +624,14 @@ var logoBitmap = func() *ui.Bitmap {
 func logo(c *ui.Context) {
 	// 右侧留白：选中态的白色胶囊紧贴第一个 tab 时，不至于和 logo 挤在一起
 	ui.Image(c, logoBitmap).Size(kit.TabH, kit.TabH).Shrink(0).Radius(kit.TabH / 2).MarginEnd(10)
+}
+
+// logoButton 是可点击的 Logo：有 Tools 时用它打开 Logo 菜单。
+func logoButton(c *ui.Context, onClick func()) ui.Element {
+	b := ui.ButtonBase(c.Key("logo")).Label(i18n.T("菜单")).Size(kit.TabH, kit.TabH).Shrink(0).Radius(kit.TabH / 2).MarginEnd(10).OnClick(onClick)
+	if b.Hovered() {
+		b.Background(ui.RGBA(255, 255, 255, 0.10))
+	}
+	b.Children(func() { ui.Image(c, logoBitmap).Size(kit.TabH, kit.TabH).Radius(kit.TabH / 2) })
+	return b
 }
