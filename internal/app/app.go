@@ -29,6 +29,7 @@ import (
 	"vole/internal/features/apps"
 	"vole/internal/features/clean"
 	"vole/internal/features/menubar"
+	"vole/internal/features/optimize"
 	"vole/internal/features/settings"
 	"vole/internal/features/status"
 	"vole/internal/features/statusui"
@@ -80,7 +81,7 @@ func Run() error {
 	modules := []module.Module{
 		clean.New(clean.NewBackend()),
 		apps.New(apps.NewBackend()),
-		// 「优化」发版前不做，先隐藏（作者 2026-11-10 决定）
+		optimize.New(optimize.NewBackend()),
 		analyze.New(src, env),
 		status.New(stat, procs.PS{}).WithRunaway(board, ignore).WithFan(fanMgr),
 	}
