@@ -19,16 +19,18 @@ import (
 
 // Env 是优化任务用到的全部外部环境。测试里每一项都指向临时目录或假实现，绝不碰本机真实目录。
 type Env struct {
-	Home         string   // 家目录
-	LogDir       string   // 操作日志目录
-	UID          int      // 当前用户 uid（管理员脚本与通知中心用）
-	DailyLogPath string   // periodic 的 daily 日志（判断定期维护是否过期）
-	AppRoots     []string // 找已安装 app 的根目录（Spotlight / 登录项判断用）
-	Now          func() time.Time
-	LookPath     func(name string) (string, error)
-	Run          func(ctx context.Context, name string, args ...string) (stdout []byte, exit int, err error)
-	RunAdmin     func(ctx context.Context, script string) ([]byte, error)
-	Sleep        func(ctx context.Context, d time.Duration)
+	Home            string   // 家目录
+	LogDir          string   // 操作日志目录
+	UID             int      // 当前用户 uid（管理员脚本与通知中心用）
+	DailyLogPath    string   // periodic 的 daily 日志（判断定期维护是否过期）
+	AppRoots        []string // 找已安装 app 的根目录（Spotlight / 登录项判断用）
+	ApplicationsDir string   // 系统应用程序目录（系统 app 相关任务用）
+	CommandDirs     []string // 命令行工具安装目录（第三方工具检查用）
+	Now             func() time.Time
+	LookPath        func(name string) (string, error)
+	Run             func(ctx context.Context, name string, args ...string) (stdout []byte, exit int, err error)
+	RunAdmin        func(ctx context.Context, script string) ([]byte, error)
+	Sleep           func(ctx context.Context, d time.Duration)
 }
 
 // DefaultEnv 是本机的真实环境。
@@ -38,16 +40,18 @@ func DefaultEnv() (*Env, error) {
 		return nil, err
 	}
 	return &Env{
-		Home:         home,
-		LogDir:       filepath.Join(home, "Library", "Logs", "Vole"),
-		UID:          os.Getuid(),
-		DailyLogPath: "/var/log/daily.out",
-		AppRoots:     []string{"/Applications", filepath.Join(home, "Applications"), "/System/Applications"},
-		Now:          time.Now,
-		LookPath:     lookPath,
-		Run:          runCmd,
-		RunAdmin:     leftovers.RunAdminScript,
-		Sleep:        sleepCtx,
+		Home:            home,
+		LogDir:          filepath.Join(home, "Library", "Logs", "Vole"),
+		UID:             os.Getuid(),
+		DailyLogPath:    "/var/log/daily.out",
+		AppRoots:        []string{"/Applications", filepath.Join(home, "Applications"), "/System/Applications"},
+		ApplicationsDir: "/Applications",
+		CommandDirs:     []string{"/usr/local/bin", "/usr/local/sbin", "/opt/homebrew/bin", "/opt/homebrew/sbin"},
+		Now:             time.Now,
+		LookPath:        lookPath,
+		Run:             runCmd,
+		RunAdmin:        leftovers.RunAdminScript,
+		Sleep:           sleepCtx,
 	}, nil
 }
 

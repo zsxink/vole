@@ -50,16 +50,23 @@ func newHarness(t *testing.T) *harness {
 		tools:   map[string]string{},
 	}
 	h.env = &Env{
-		Home:         home,
-		LogDir:       filepath.Join(home, "Library", "Logs", "Vole"),
-		UID:          501,
-		DailyLogPath: filepath.Join(home, "var", "log", "daily.out"),
-		AppRoots:     []string{filepath.Join(home, "Applications")},
-		Now:          h.nowFunc,
-		LookPath:     h.lookPath,
-		Run:          h.run,
-		RunAdmin:     h.runAdmin,
-		Sleep:        h.sleep,
+		Home:            home,
+		LogDir:          filepath.Join(home, "Library", "Logs", "Vole"),
+		UID:             501,
+		DailyLogPath:    filepath.Join(home, "var", "log", "daily.out"),
+		AppRoots:        []string{filepath.Join(home, "Applications")},
+		ApplicationsDir: filepath.Join(home, "Applications"),
+		CommandDirs: []string{
+			filepath.Join(home, "usr", "local", "bin"),
+			filepath.Join(home, "usr", "local", "sbin"),
+			filepath.Join(home, "opt", "homebrew", "bin"),
+			filepath.Join(home, "opt", "homebrew", "sbin"),
+		},
+		Now:      h.nowFunc,
+		LookPath: h.lookPath,
+		Run:      h.run,
+		RunAdmin: h.runAdmin,
+		Sleep:    h.sleep,
 	}
 	if err := os.MkdirAll(filepath.Join(home, "Applications"), 0o755); err != nil {
 		t.Fatal(err)
