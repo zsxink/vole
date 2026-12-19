@@ -97,8 +97,8 @@ func TestLaunchAgentsCleanup(t *testing.T) {
 }
 
 func TestAllTasksRegistered(t *testing.T) {
-	if len(impls) != 21 {
-		t.Fatalf("注册了 %d 个任务，要 21", len(impls))
+	if len(impls) != 23 {
+		t.Fatalf("注册了 %d 个任务，要 23", len(impls))
 	}
 	for _, task := range catalog {
 		im, ok := impls[task.ID]

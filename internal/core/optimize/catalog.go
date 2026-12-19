@@ -147,6 +147,8 @@ var catalog = []Task{
 	{ID: "coreduet_cleanup", Group: GroupUser, Actionable: true},
 	{ID: "memory_purge", Group: GroupAdmin, Actionable: true},
 	{ID: "eject_stale_disk_images", Group: GroupUser, Actionable: true},
+	{ID: "broken_command_links_audit", Group: GroupAudit, Actionable: false},
+	{ID: "dead_app_registrations_cleanup", Group: GroupUser, Actionable: true},
 }
 
 // Tasks 返回 catalog 的副本。

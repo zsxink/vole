@@ -5,6 +5,8 @@ package optimize
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -157,5 +159,112 @@ func TestEjectDiskImagesRun(t *testing.T) {
 	o = runEjectDiskImages(context.Background(), h.env, Check{snapshot: "/Volumes/Bad"})
 	if o.Status != StatusFailed || o.Note != i18n.Tf("%d 个磁盘镜像弹出失败", 1) {
 		t.Fatalf("全失败 = %+v", o)
+	}
+}
+
+func TestBrokenCommandLinks(t *testing.T) {
+	h := newHarness(t)
+	apps := h.env.ApplicationsDir
+	bin := h.mkdir("usr/local/bin")
+	staleTarget := filepath.Join(apps, "Gone.app", "Contents", "Resources", "bin", "tool")
+	staleLink := filepath.Join(bin, "gone-tool")
+	if err := os.Symlink(staleTarget, staleLink); err != nil {
+		t.Fatal(err)
+	}
+	relTarget := filepath.Join("..", "..", "..", "Applications", "Gone2.app", "bin", "rel")
+	relLink := filepath.Join(bin, "rel-tool")
+	if err := os.Symlink(relTarget, relLink); err != nil {
+		t.Fatal(err)
+	}
+	liveFile := h.write("Applications/Live.app/Contents/Resources/bin/tool", "x")
+	if err := os.Symlink(liveFile, filepath.Join(bin, "live-tool")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/tmp/somewhere/tool", filepath.Join(bin, "other-tool")); err != nil {
+		t.Fatal(err)
+	}
+	c := checkBrokenCommandLinks(context.Background(), h.env)
+	if c.Status != StatusAttention || c.Note != i18n.Tf("已删除 App 留下 %d 个命令行工具", 2) || len(c.Detail) != 2 {
+		t.Fatalf("check = %+v", c)
+	}
+	wantRel := filepath.Join(apps, "Gone2.app", "bin", "rel")
+	if c.Detail[0] != staleLink+" → "+staleTarget || c.Detail[1] != relLink+" → "+wantRel {
+		t.Fatalf("detail = %q", c.Detail)
+	}
+
+	h2 := newHarness(t)
+	if c := checkBrokenCommandLinks(context.Background(), h2.env); c.Status != StatusUnchanged || c.Note != i18n.T("没有发现残留的命令行工具") {
+		t.Fatalf("空目录 = %+v", c)
+	}
+	h3 := newHarness(t)
+	h3.write("usr/local/bin", "not a dir")
+	if c := checkBrokenCommandLinks(context.Background(), h3.env); c.Status != StatusFailed || c.Note != i18n.T("无法读取命令行目录") {
+		t.Fatalf("读目录失败 = %+v", c)
+	}
+}
+
+func TestDeadAppRegistrations(t *testing.T) {
+	h := newHarness(t)
+	live := h.mkdir("Applications/Live.app")
+	dead := filepath.Join(h.env.Home, "Applications", "Gone.app")
+	dump := fmt.Sprintf(`path:                       %s (0x16a4)
+path:                       %s (0x16a5)
+path:                       /System/Applications/Safari.app (0x1)
+path:                       /private/var/db/foo/Bar.app (0x2)
+path:                       /Library/Daemon Containers/x/Baz.app (0x3)
+path:                       /Library/Developer/CoreSimulator/Volumes/x/Sim.app (0x4)
+`, dead, live)
+	h.reply("lsregister", dump, 0)
+	c := checkDeadAppRegistrations(context.Background(), h.env)
+	if c.Status != StatusReady || c.Note != i18n.Tf("%d 个已删除 App 的打开方式注册", 1) ||
+		len(c.Detail) != 1 || c.Detail[0] != dead || c.snapshot != dead {
+		t.Fatalf("check = %+v", c)
+	}
+
+	var got [][]string
+	h.on("lsregister", func(args []string) (string, int, error) {
+		got = append(got, append([]string(nil), args...))
+		if args[0] == "-u" {
+			return "", 0, nil
+		}
+		return dump, 0, nil
+	})
+	o := runDeadAppRegistrations(context.Background(), h.env, c)
+	if o.Status != StatusApplied || o.Note != i18n.Tf("已清理 %d 个失效注册", 1) {
+		t.Fatalf("run = %+v", o)
+	}
+	if len(got) != 1 || strings.Join(got[0], "|") != "-u|"+dead {
+		t.Fatalf("lsregister 调用 = %v", got)
+	}
+
+	h.reply("lsregister", "nope", 1)
+	if o := runDeadAppRegistrations(context.Background(), h.env, c); o.Status != StatusFailed || o.Note != i18n.Tf("有 %d 个注册无法清理", 1) {
+		t.Fatalf("run 失败 = %+v", o)
+	}
+
+	// 执行前路径重新出现：跳过，不调用 lsregister -u
+	h2 := newHarness(t)
+	dead2 := filepath.Join(h2.env.Home, "Applications", "Back.app")
+	os.MkdirAll(dead2, 0o755)
+	called := false
+	h2.on("lsregister", func(args []string) (string, int, error) {
+		if args[0] == "-u" {
+			called = true
+		}
+		return "", 0, nil
+	})
+	if o := runDeadAppRegistrations(context.Background(), h2.env, Check{snapshot: dead2}); o.Status != StatusUnchanged || o.Note != i18n.T("注册已不存在") || called {
+		t.Fatalf("路径恢复 = %+v called=%v", o, called)
+	}
+
+	h3 := newHarness(t)
+	h3.reply("lsregister", "path: "+live+" (0x1)\n", 0)
+	if c := checkDeadAppRegistrations(context.Background(), h3.env); c.Status != StatusUnchanged || c.Note != i18n.T("打开方式注册正常") {
+		t.Fatalf("无失效 = %+v", c)
+	}
+	h4 := newHarness(t)
+	h4.reply("lsregister", "", 1)
+	if c := checkDeadAppRegistrations(context.Background(), h4.env); c.Status != StatusFailed || c.Note != i18n.T("无法读取打开方式注册") {
+		t.Fatalf("dump 失败 = %+v", c)
 	}
 }
