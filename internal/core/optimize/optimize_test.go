@@ -38,7 +38,11 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	home := t.TempDir()
+	// 解析 t.TempDir() 里的 /var -> /private/var 等软链，否则 fsops.CheckPath 会因上级目录经过软链而拒绝。
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := &harness{
 		t:       t,
 		now:     time.Date(2026, 12, 18, 10, 0, 0, 0, time.Local),
