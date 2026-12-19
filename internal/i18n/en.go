@@ -784,4 +784,18 @@ var en = map[string]string{
 	"CPU 占用":   "CPU usage",
 	"CPU 温度":   "CPU temp",
 	"内存占用":     "Memory usage",
+	// 优化（optimize）
+	"可执行":   "Ready",
+	"已优化":   "Optimized",
+	"无需处理":  "No action needed",
+	"不可用":   "Unavailable",
+	"需要注意":  "Needs attention",
+	"任务未实现": "Task not implemented",
+	"状态已变化": "Status changed",
+	"未获得管理员权限（已取消）": "Administrator permission not granted (canceled)",
+	"没有收到结果":        "No result received",
+	"执行失败":          "Execution failed",
+	"已跳过":           "Skipped",
+	"系统拒绝向 mDNSResponder 发送刷新信号，已跳过": "The system refused to send a refresh signal to mDNSResponder; skipped",
+	"…等 %d 项": "…and %d more items",
 }
