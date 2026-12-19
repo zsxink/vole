@@ -96,18 +96,26 @@ func Run(ctx context.Context, env *Env, checks []Check, opts RunOptions) *Report
 		}
 		rep.Canceled = true
 	} else {
-		// 2) 管理员项：先逐项复核并收集脚本片段。
-		var ready []Check
+		// 2) 管理员项：先逐项复核并收集脚本片段；所有管理员结果都缓冲起来，最后按 catalog 顺序输出。
+		outcomes := make([]Outcome, len(admin))
+		decided := make([]bool, len(admin))
+		type readyAdmin struct {
+			index int
+			check Check
+		}
+		var ready []readyAdmin
 		var snippets, ids []string
 		canceledAdmin := false
 		for i, c := range admin {
 			if ctx.Err() != nil {
-				for _, r := range ready {
-					emit(canceled(r))
+				for _, ra := range ready {
+					outcomes[ra.index] = canceled(ra.check)
+					decided[ra.index] = true
 				}
 				ready, snippets, ids = nil, nil, nil
-				for _, rest := range admin[i:] {
-					emit(canceled(rest))
+				for j := i; j < len(admin); j++ {
+					outcomes[j] = canceled(admin[j])
+					decided[j] = true
 				}
 				rep.Canceled = true
 				canceledAdmin = true
@@ -116,58 +124,70 @@ func Run(ctx context.Context, env *Env, checks []Check, opts RunOptions) *Report
 			itemCtx := context.WithoutCancel(ctx)
 			fresh := recheck(itemCtx, env, c.Task)
 			if fresh.Status != StatusReady {
-				emit(Outcome{Check: fresh, Status: StatusSkipped, Note: staleNote(fresh)})
+				outcomes[i] = Outcome{Check: fresh, Status: StatusSkipped, Note: staleNote(fresh)}
+				decided[i] = true
 				continue
 			}
 			im, ok := impls[c.Task.ID]
 			if !ok || im.admin == nil {
-				emit(Outcome{Check: fresh, Status: StatusFailed, Note: i18n.T("任务未实现")})
+				outcomes[i] = Outcome{Check: fresh, Status: StatusFailed, Note: i18n.T("任务未实现")}
+				decided[i] = true
 				continue
 			}
 			snippet, err := im.admin(env, fresh)
 			if err != nil {
-				emit(Outcome{Check: fresh, Status: StatusFailed, Note: err.Error()})
+				outcomes[i] = Outcome{Check: fresh, Status: StatusFailed, Note: i18n.T("任务准备失败：") + err.Error()}
+				decided[i] = true
 				continue
 			}
-			ready = append(ready, fresh)
+			ready = append(ready, readyAdmin{index: i, check: fresh})
 			snippets = append(snippets, snippet)
 			ids = append(ids, fresh.Task.ID)
 		}
 		// 3) 一次管理员授权执行整批。
 		if !canceledAdmin && len(ready) > 0 {
 			if ctx.Err() != nil {
-				for _, c := range ready {
-					emit(canceled(c))
+				for _, ra := range ready {
+					outcomes[ra.index] = canceled(ra.check)
+					decided[ra.index] = true
 				}
 				rep.Canceled = true
 			} else if out, err := env.RunAdmin(ctx, adminScript(snippets)); err != nil {
 				if ctx.Err() != nil {
-					for _, c := range ready {
-						emit(canceled(c))
+					for _, ra := range ready {
+						outcomes[ra.index] = canceled(ra.check)
+						decided[ra.index] = true
 					}
 					rep.Canceled = true
 				} else {
-					for _, c := range ready {
-						emit(Outcome{Check: c, Status: StatusSkipped, Note: i18n.T("未获得管理员权限（已取消）")})
+					for _, ra := range ready {
+						outcomes[ra.index] = Outcome{Check: ra.check, Status: StatusSkipped, Note: i18n.T("未获得管理员权限（已取消）")}
+						decided[ra.index] = true
 					}
 				}
 			} else {
 				res := parseAdminOutput(out, ids)
-				for _, c := range ready {
-					r, ok := res[c.Task.ID]
-					if !ok {
-						emit(Outcome{Check: c, Status: StatusFailed, Note: i18n.T("没有收到结果")})
-						continue
-					}
-					switch r.status {
-					case "OK":
-						emit(Outcome{Check: c, Status: StatusApplied})
-					case "SKIP":
-						emit(Outcome{Check: c, Status: StatusSkipped, Note: adminSkipNote(r.code)})
+				for _, ra := range ready {
+					ar, found := res[ra.check.Task.ID]
+					var o Outcome
+					switch {
+					case !found:
+						o = Outcome{Check: ra.check, Status: StatusFailed, Note: i18n.T("没有收到结果")}
+					case ar.status == "OK":
+						o = Outcome{Check: ra.check, Status: StatusApplied}
+					case ar.status == "SKIP":
+						o = Outcome{Check: ra.check, Status: StatusSkipped, Note: adminSkipNote(ar.code)}
 					default: // FAIL
-						emit(Outcome{Check: c, Status: StatusFailed, Note: i18n.T("执行失败")})
+						o = Outcome{Check: ra.check, Status: StatusFailed, Note: i18n.T("执行失败")}
 					}
+					outcomes[ra.index] = o
+					decided[ra.index] = true
 				}
+			}
+		}
+		for i := range admin {
+			if decided[i] {
+				emit(outcomes[i])
 			}
 		}
 	}

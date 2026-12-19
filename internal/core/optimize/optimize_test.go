@@ -440,3 +440,34 @@ func TestParseAdminOutput(t *testing.T) {
 		t.Fatalf("script = %q", adminScript([]string{"echo a", "echo b\n"}))
 	}
 }
+
+func TestRunAdminStaleOrder(t *testing.T) {
+	h := newHarness(t)
+	override(t, "network_optimization", impl{
+		check: func(ctx context.Context, env *Env) Check { return Check{Status: StatusReady} },
+		admin: func(env *Env, c Check) (string, error) { return "echo NET", nil },
+	})
+	override(t, "network_stack_optimize", impl{
+		check: func(ctx context.Context, env *Env) Check {
+			return Check{Status: StatusUnchanged, Note: "网络栈正常"}
+		},
+	})
+	h.adminReply = func(script string) (string, error) { return "VOLE:network_optimization:OK\n", nil }
+	netOpt, _ := TaskByID("network_optimization")
+	stackOpt, _ := TaskByID("network_stack_optimize")
+	var progress []string
+	rep := Run(context.Background(), h.env, []Check{
+		{Task: netOpt, Status: StatusReady},
+		{Task: stackOpt, Status: StatusReady},
+	}, RunOptions{Progress: func(done, total int, o Outcome) {
+		progress = append(progress, fmt.Sprintf("%d/%d:%s:%s", done, total, o.Check.Task.ID, o.Status))
+	}})
+	want := "1/2:network_optimization:applied,2/2:network_stack_optimize:skipped"
+	if strings.Join(progress, ",") != want {
+		t.Fatalf("progress = %v，要 %s", progress, want)
+	}
+	if len(rep.Outcomes) != 2 || rep.Outcomes[0].Check.Task.ID != "network_optimization" || rep.Outcomes[0].Status != StatusApplied ||
+		rep.Outcomes[1].Check.Task.ID != "network_stack_optimize" || rep.Outcomes[1].Status != StatusSkipped || rep.Outcomes[1].Note != "网络栈正常" {
+		t.Fatalf("outcomes = %+v", rep.Outcomes)
+	}
+}

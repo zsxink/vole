@@ -797,5 +797,6 @@ var en = map[string]string{
 	"执行失败":          "Execution failed",
 	"已跳过":           "Skipped",
 	"系统拒绝向 mDNSResponder 发送刷新信号，已跳过": "The system refused to send a refresh signal to mDNSResponder; skipped",
-	"…等 %d 项": "…and %d more items",
+	"任务准备失败：": "Failed to prepare task: ",
+	"…等 %d 项": "…%d items total",
 }
