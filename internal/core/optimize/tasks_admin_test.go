@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vole/internal/i18n"
 )
 
 func TestVPNDetection(t *testing.T) {
@@ -145,6 +147,15 @@ func TestSpotlightIndexOptimize(t *testing.T) {
 	h4.reply("mdfind", "/Applications\n", 0)
 	if c := checkSpotlightIndexOptimize(context.Background(), h4.env); c.Status != StatusUnchanged {
 		t.Fatalf("快探测应 unchanged：%+v", c)
+	}
+}
+
+func TestSpotlightIndexOptimizeSearchingDisabled(t *testing.T) {
+	h := newHarness(t)
+	h.reply("mdutil", "/:\n\tIndexing and searching disabled.\n", 0)
+	c := checkSpotlightIndexOptimize(context.Background(), h.env)
+	if c.Status != StatusSkipped || c.Note != i18n.T("Spotlight 索引已关闭") {
+		t.Fatalf("搜索与索引均禁用应跳过：%+v", c)
 	}
 }
 

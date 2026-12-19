@@ -195,10 +195,10 @@ func checkSpotlightIndexOptimize(ctx context.Context, env *Env) Check {
 		return Check{Status: StatusFailed, Note: i18n.T("无法读取 Spotlight 索引状态")}
 	}
 	low := strings.ToLower(string(out))
-	if strings.Contains(low, "indexing disabled") {
+	if strings.Contains(low, "indexing disabled") || strings.Contains(low, "indexing and searching disabled") {
 		return Check{Status: StatusSkipped, Note: i18n.T("Spotlight 索引已关闭")}
 	}
-	if !strings.Contains(low, "indexing enabled") || strings.Contains(low, "indexing and searching disabled") {
+	if !strings.Contains(low, "indexing enabled") {
 		return Check{Status: StatusUnchanged, Note: i18n.T("Spotlight 索引正常")}
 	}
 	pout, pexit, perr := env.runTimeout(ctx, 3*time.Second, "/usr/bin/pmset", "-g", "batt")
