@@ -187,10 +187,10 @@ func override(t *testing.T, id string, im impl) {
 
 func TestCatalog(t *testing.T) {
 	tasks := Tasks()
-	if len(tasks) != 19 {
-		t.Fatalf("任务数 = %d，要 19", len(tasks))
+	if len(tasks) != 21 {
+		t.Fatalf("任务数 = %d，要 21", len(tasks))
 	}
-	want := []string{"cache_refresh", "saved_state_cleanup", "fix_broken_configs", "network_optimization", "sqlite_vacuum", "prevent_network_dsstore", "legacy_overrides_audit", "network_stack_optimize", "disk_permissions_repair", "spotlight_index_optimize", "spotlight_orphan_rules_cleanup", "periodic_maintenance", "shared_file_list_repair", "disk_verify", "login_items_audit", "quarantine_cleanup", "launch_agents_cleanup", "notification_cleanup", "coreduet_cleanup"}
+	want := []string{"cache_refresh", "saved_state_cleanup", "fix_broken_configs", "network_optimization", "sqlite_vacuum", "prevent_network_dsstore", "legacy_overrides_audit", "network_stack_optimize", "disk_permissions_repair", "spotlight_index_optimize", "spotlight_orphan_rules_cleanup", "periodic_maintenance", "shared_file_list_repair", "disk_verify", "login_items_audit", "quarantine_cleanup", "launch_agents_cleanup", "notification_cleanup", "coreduet_cleanup", "memory_purge", "eject_stale_disk_images"}
 	for i, id := range want {
 		if tasks[i].ID != id {
 			t.Fatalf("第 %d 项 = %q，要 %q", i+1, tasks[i].ID, id)
@@ -207,7 +207,7 @@ func TestCatalog(t *testing.T) {
 			t.Errorf("%s 应该可勾选", task.ID)
 		}
 	}
-	if groups[GroupUser] != 11 || groups[GroupAdmin] != 5 || groups[GroupAudit] != 3 {
+	if groups[GroupUser] != 12 || groups[GroupAdmin] != 6 || groups[GroupAudit] != 3 {
 		t.Fatalf("分组计数 = %v", groups)
 	}
 	if strings.Join(defaults, ",") != "cache_refresh,sqlite_vacuum,prevent_network_dsstore,legacy_overrides_audit,spotlight_orphan_rules_cleanup" {
@@ -262,7 +262,7 @@ func TestCheckAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(checks) != 19 {
+	if len(checks) != 21 {
 		t.Fatalf("检查数 = %d", len(checks))
 	}
 	if checks[0].Task.ID != "cache_refresh" || checks[0].Status != StatusReady || checks[1].Task.ID != "saved_state_cleanup" || checks[1].Status != StatusUnchanged {

@@ -124,7 +124,7 @@ func register(id string, im impl) {
 	impls[id] = im
 }
 
-// catalog 是 19 项任务的固定顺序；测试和界面都依赖这个顺序。
+// catalog 是任务的固定顺序；测试和界面都依赖这个顺序。
 var catalog = []Task{
 	{ID: "cache_refresh", Group: GroupUser, Default: true, Actionable: true},
 	{ID: "saved_state_cleanup", Group: GroupUser, Actionable: true},
@@ -145,6 +145,8 @@ var catalog = []Task{
 	{ID: "launch_agents_cleanup", Group: GroupAudit, Actionable: false},
 	{ID: "notification_cleanup", Group: GroupUser, Actionable: true},
 	{ID: "coreduet_cleanup", Group: GroupUser, Actionable: true},
+	{ID: "memory_purge", Group: GroupAdmin, Actionable: true},
+	{ID: "eject_stale_disk_images", Group: GroupUser, Actionable: true},
 }
 
 // Tasks 返回 catalog 的副本。
