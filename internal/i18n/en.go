@@ -785,6 +785,7 @@ var en = map[string]string{
 	"CPU 温度":   "CPU temp",
 	"内存占用":     "Memory usage",
 	// 优化（optimize）
+	"优化":    "Optimize",
 	"可执行":   "Ready",
 	"已优化":   "Optimized",
 	"无需处理":  "No action needed",
