@@ -229,6 +229,7 @@ func TestOptimizeUIEjectConfirm(t *testing.T) {
 	h.click("取消")
 	h.click("勾选 弹出闲置磁盘镜像")
 	h.click("开始优化")
+	h.want("优化 1 项？")
 	if h.tt.HasText("弹出磁盘镜像会卸载对应卷；正在使用的卷会跳过，不会被强制弹出。") {
 		t.Fatal("未勾选 eject_stale_disk_images 时不应出现弹出提示")
 	}

@@ -9,7 +9,7 @@ import (
 	"vole/internal/i18n"
 )
 
-// CheckAll 并发跑全部 19 项检查，结果按 catalog 顺序返回。
+// CheckAll 并发跑全部 23 项检查，结果按 catalog 顺序返回。
 func CheckAll(ctx context.Context, env *Env, opts CheckOptions) ([]Check, error) {
 	tasks := Tasks()
 	out := make([]Check, len(tasks))

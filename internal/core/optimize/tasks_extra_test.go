@@ -106,6 +106,20 @@ func TestEjectDiskImagesCheck(t *testing.T) {
 		len(c.Detail) != 1 || c.Detail[0] != "/Volumes/Install" || c.snapshot != "/Volumes/Install" {
 		t.Fatalf("check = %+v", c)
 	}
+	h.reply("hdiutil", `<plist version="1.0"><dict><key>images</key><array>
+<dict><key>system-entities</key><array>
+  <dict><key>mount-point</key><string>/Volumes/Dup</string></dict>
+  <dict><key>mount-point</key><string>/Volumes/Dup</string></dict>
+</array></dict>
+</array></dict></plist>`, 0)
+	if c := checkEjectDiskImages(context.Background(), h.env); c.Status != StatusReady || c.Note != i18n.Tf("%d 个已挂载的磁盘镜像", 1) ||
+		len(c.Detail) != 1 || c.Detail[0] != "/Volumes/Dup" || c.snapshot != "/Volumes/Dup" {
+		t.Fatalf("重复挂载点 = %+v", c)
+	}
+	h.reply("hdiutil", `<plist version="1.0"><dict><key>images</key><string>bad</string></dict></plist>`, 0)
+	if c := checkEjectDiskImages(context.Background(), h.env); c.Status != StatusFailed || c.Note != i18n.T("无法读取磁盘镜像列表") {
+		t.Fatalf("images 非数组 = %+v", c)
+	}
 	h.reply("hdiutil", `<plist version="1.0"><dict><key>images</key><array/></dict></plist>`, 0)
 	if c := checkEjectDiskImages(context.Background(), h.env); c.Status != StatusUnchanged || c.Note != i18n.T("没有挂载的磁盘镜像") {
 		t.Fatalf("无挂载 = %+v", c)
@@ -133,6 +147,8 @@ func TestEjectDiskImagesRun(t *testing.T) {
 				return "Resource busy", 1, nil
 			case "/Volumes/Bad":
 				return "failed", 1, nil
+			case "/Volumes/Gone":
+				return "hdiutil: detach failed: not mounted", 1, nil
 			}
 		}
 		return "", 1, nil
@@ -156,9 +172,17 @@ func TestEjectDiskImagesRun(t *testing.T) {
 	if o.Status != StatusFailed || o.Note != i18n.Tf("已弹出 %d 个，%d 个失败", 1, 1) {
 		t.Fatalf("部分失败 = %+v", o)
 	}
+	o = runEjectDiskImages(context.Background(), h.env, Check{snapshot: "/Volumes/Gone"})
+	if o.Status != StatusApplied || o.Note != i18n.Tf("已弹出 %d 个磁盘镜像", 1) {
+		t.Fatalf("未挂载 = %+v", o)
+	}
 	o = runEjectDiskImages(context.Background(), h.env, Check{snapshot: "/Volumes/Bad"})
 	if o.Status != StatusFailed || o.Note != i18n.Tf("%d 个磁盘镜像弹出失败", 1) {
 		t.Fatalf("全失败 = %+v", o)
+	}
+	o = runEjectDiskImages(context.Background(), h.env, Check{snapshot: ""})
+	if o.Status != StatusUnchanged || o.Note != i18n.T("没有挂载的磁盘镜像") {
+		t.Fatalf("空快照 = %+v", o)
 	}
 }
 

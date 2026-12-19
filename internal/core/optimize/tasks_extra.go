@@ -191,7 +191,7 @@ func runEjectDiskImages(ctx context.Context, env *Env, c Check) Outcome {
 		}
 		low := strings.ToLower(string(out))
 		switch {
-		case strings.Contains(low, "resource busy") || strings.Contains(low, "busy"):
+		case strings.Contains(low, "busy"):
 			busy++
 		case strings.Contains(low, "not mounted") || strings.Contains(low, "no such file"):
 			ejected++

@@ -40,9 +40,16 @@ func TestRestartRepairLaunchd(t *testing.T) {
 		t.Fatalf("input_method calls = %v", calls)
 	}
 
-	h.reply("launchctl", "failed", 1)
+	calls = nil
+	h.on("launchctl", func(args []string) (string, int, error) {
+		calls = append(calls, append([]string(nil), args...))
+		return "failed", 1, nil
+	})
 	if o := RestartRepair(context.Background(), h.env, "input_method"); o.Status != RepairFailed || o.Note != i18n.T("重启输入法失败") {
 		t.Fatalf("input_method 失败 = %+v", o)
+	}
+	if len(calls) != 2 || strings.Join(calls[0], "|") != want[0] || strings.Join(calls[1], "|") != want[1] {
+		t.Fatalf("input_method 失败时两次 kickstart 都应调用：%v", calls)
 	}
 	if o := RestartRepair(context.Background(), h.env, "notifications"); o.Status != RepairFailed || o.Note != i18n.T("重启通知中心失败") {
 		t.Fatalf("notifications 失败 = %+v", o)
