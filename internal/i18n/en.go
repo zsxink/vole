@@ -980,4 +980,10 @@ var en = map[string]string{
 	"已清理 %d 个，%d 个失败":       "Cleaned %d; %d failed",
 	"有 %d 个注册无法清理":          "%d registration(s) could not be cleaned",
 	"注册已不存在":                "Registrations no longer exist",
+	"重启输入法失败":               "Failed to restart input method",
+	"重启通知中心失败":              "Failed to restart Notification Center",
+	"重启通用剪贴板失败":             "Failed to restart Universal Clipboard",
+	"重启 Spotlight 失败":       "Failed to restart Spotlight",
+	"Spotlight 未在运行":        "Spotlight is not running",
+	"未知的修复项":                "Unknown repair item",
 }
