@@ -102,7 +102,7 @@ func checkNetworkOptimization(ctx context.Context, env *Env) Check {
 const networkOptimizationScript = `if /usr/bin/dscacheutil -flushcache >/dev/null 2>&1; then
   err=$(/bin/launchctl kill SIGHUP "system/%s" 2>&1)
   if [ $? -eq 0 ]; then echo 'VOLE:network_optimization:OK'
-  elif printf '%%s' "$err" | grep -q 'Not privileged to signal service'; then
+  elif printf '%%s' "$err" | /usr/bin/grep -q 'Not privileged to signal service'; then
     if /usr/bin/sudo -u _mdnsresponder /usr/bin/killall -u _mdnsresponder -HUP mDNSResponder >/dev/null 2>&1; then
       echo 'VOLE:network_optimization:OK'
     else
