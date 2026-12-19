@@ -198,7 +198,7 @@ func durationKey(d time.Duration) string {
 }
 
 func (t *Tools) keepSubmenu(c *ui.Context, active bool) {
-	ui.Column(c.Key("sub-keep")).AttachTo(t.keepRow, ui.AnchorRight, ui.AnchorLeft).MarginStart(6).
+	ui.Column(c.Key("sub-keep")).AttachTo(t.keepRow, ui.AnchorTopRight, ui.AnchorTopLeft).MarginStart(6).
 		Width(220).Padding(8).Radius(14).LinearGradient(panelBG).
 		Border(1, ui.RGBA(255, 255, 255, 0.10)).TextColor(t.theme.Text).FontSize(kit.TextBody).Gap(2).
 		Children(func() {
@@ -238,7 +238,7 @@ func (t *Tools) modeRow(c *ui.Context, key, title, desc string, mode keepawake.M
 }
 
 func (t *Tools) cleanSubmenu(c *ui.Context) {
-	ui.Column(c.Key("sub-clean")).AttachTo(t.cleanRow, ui.AnchorRight, ui.AnchorLeft).MarginStart(6).
+	ui.Column(c.Key("sub-clean")).AttachTo(t.cleanRow, ui.AnchorTopRight, ui.AnchorTopLeft).MarginStart(6).
 		Width(220).Padding(8).Radius(14).LinearGradient(panelBG).
 		Border(1, ui.RGBA(255, 255, 255, 0.10)).TextColor(t.theme.Text).FontSize(kit.TextBody).Gap(2).
 		Children(func() {
@@ -317,7 +317,7 @@ func (t *Tools) networkDialog(c *ui.Context) {
 	tt := t.theme
 	ui.DialogBase(c, &t.netOpen, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.42))
-		panel.Width(560).Padding(28, 32, 20, 32).Radius(20).LinearGradient(panelBG).
+		panel.Width(580).Padding(28, 32, 20, 32).Radius(20).LinearGradient(panelBG).
 			Border(1, ui.RGBA(255, 255, 255, 0.10)).TextColor(tt.Text).FontSize(kit.TextBody)
 		ui.Column(c).FillWidth().Gap(8).Children(func() {
 			t.panelHeader(c, i18n.T("网络与测速"), i18n.T("关闭网络与测速"), "net-close", t.closeNetwork)
@@ -353,7 +353,7 @@ func (t *Tools) networkBody(c *ui.Context, tt kit.Theme) {
 			for _, n := range snap.Net {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, n.Name).Font(kit.Mono).FontSize(kit.TextBody).TextColor(tt.Text).Width(52).SingleLine()
-					ui.Text(c, ifaceKind(n.Name)).FontSize(kit.TextCaption).TextColor(tt.Muted).Padding(2, 6).Radius(kit.RadiusS).Background(tt.Surface).SingleLine()
+					ui.Text(c, ifaceKind(n.Name, t.ports)).FontSize(kit.TextCaption).TextColor(tt.Muted).Padding(2, 6).Radius(kit.RadiusS).Background(tt.Surface).SingleLine()
 					ip := n.IP
 					if ip == "" {
 						ip = "—"
@@ -377,7 +377,7 @@ func (t *Tools) networkBody(c *ui.Context, tt kit.Theme) {
 			proxy = i18n.T("已启用")
 		}
 	}
-	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Margin(6, 0, 0, 0).Children(func() {
 		ui.Text(c, i18n.T("系统代理")).FontSize(kit.TextBody).TextColor(tt.Muted).Width(120).SingleLine()
 		ui.Text(c, proxy).FontSize(kit.TextBody).TextColor(tt.Text).Grow(1).MinWidth(0).SingleLine()
 	})
@@ -411,9 +411,9 @@ func (t *Tools) speedBody(c *ui.Context, tt kit.Theme) {
 }
 
 func (t *Tools) statCell(c *ui.Context, tt kit.Theme, label, value string) {
-	ui.Column(c).Grow(1).Padding(10, 12).Radius(kit.RadiusM).Background(tt.Surface).Gap(4).Children(func() {
+	ui.Column(c).Grow(1).MinWidth(0).Padding(10, 10).Radius(kit.RadiusM).Background(tt.Surface).Gap(4).Children(func() {
 		ui.Text(c, label).FontSize(kit.TextCaption).TextColor(tt.Muted).SingleLine()
-		ui.Text(c, value).Font(kit.Mono).FontSize(kit.TextHeadline).FontWeight(kit.WeightSemibold).TextColor(tt.Text).SingleLine()
+		ui.Text(c, value).Font(kit.Mono).FontSize(kit.TextBody).FontWeight(kit.WeightSemibold).TextColor(tt.Text).SingleLine()
 	})
 }
 

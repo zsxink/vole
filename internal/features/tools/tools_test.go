@@ -760,6 +760,36 @@ func TestCleanScreenFlow(t *testing.T) {
 	}
 }
 
+func TestIfaceKind(t *testing.T) {
+	skipUnlessChinese(t)
+	ports := map[string]string{
+		"en0": "Wi-Fi",
+		"en4": "Ethernet Adapter (en4)",
+		"en1": "Thunderbolt 1",
+		"en9": "Bluetooth PAN",
+	}
+	cases := []struct {
+		name  string
+		ports map[string]string
+		want  string
+	}{
+		{"en0", ports, "Wi-Fi"},
+		{"en4", ports, "以太网"},
+		{"en1", ports, "以太网"},
+		{"en9", ports, "其他"},
+		{"en0", nil, "Wi-Fi"},
+		{"en5", nil, "以太网"},
+		{"utun3", nil, "VPN"},
+		{"bridge0", nil, "以太网"},
+		{"foo0", nil, "其他"},
+	}
+	for _, c := range cases {
+		if got := ifaceKind(c.name, c.ports); got != c.want {
+			t.Errorf("ifaceKind(%q) = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestNetworkSpeedPanel(t *testing.T) {
 	skipUnlessChinese(t)
 	e := newEnv(t)

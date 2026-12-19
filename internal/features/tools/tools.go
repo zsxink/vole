@@ -56,11 +56,13 @@ type Options struct {
 	FanMode         func() fan.Mode
 	Snapshot        func(ctx context.Context) (corestatus.Snapshot, error)
 	DoctorInput     func(ctx context.Context) doctor.Input
-	OpenAI          func()
-	OpenLog         func()
-	OpenFDA         func()
-	Notify          func(id, title, body string)
-	CleanScreen     CleanScreen
+	// Ports 读网卡对应的硬件端口名（如 en0 → "Wi-Fi"）；nil 时按网卡名猜。
+	Ports       func() map[string]string
+	OpenAI      func()
+	OpenLog     func()
+	OpenFDA     func()
+	Notify      func(id, title, body string)
+	CleanScreen CleanScreen
 	// RunOnMain 把后台结果排到主线程；nil 时用 mygo.RunOnMain，测试里同步执行或排队。
 	RunOnMain func(func())
 	// Copy 复制文本；nil 时写系统剪贴板。
@@ -110,6 +112,7 @@ type Tools struct {
 	netErr      error
 	netCancel   context.CancelFunc
 	netGen      int
+	ports       map[string]string // 网卡名 → 硬件端口名，进网络面板时读一次
 	speedState  speedState
 	speedRes    speedtest.Result
 	speedErr    error
@@ -292,7 +295,24 @@ func (t *Tools) OpenNetwork() {
 	t.netOpen = true
 	t.netSnap, t.netErr, t.netLoading = nil, nil, true
 	t.speedState, t.speedRes, t.speedErr = speedIdle, speedtest.Result{}, nil
+	t.loadPorts()
 	t.loadSnapshot()
+}
+
+func (t *Tools) loadPorts() {
+	if t.o.Ports == nil {
+		return
+	}
+	go func() {
+		m := t.o.Ports()
+		t.main(func() {
+			if !t.netOpen {
+				return
+			}
+			t.ports = m
+			t.Refresh()
+		})
+	}()
 }
 
 // OpenDoctor 打开系统诊断面板。
@@ -763,15 +783,30 @@ func cleanDurationLabel(d time.Duration) string {
 	return i18n.T("手动退出")
 }
 
-// ifaceKind 把网卡名粗分成 Wi-Fi / 以太网 / VPN / 其他。
-func ifaceKind(name string) string {
+// ifaceKind 把网卡粗分成 Wi-Fi / 以太网 / VPN / 其他。ports 是硬件端口名表（networksetup），
+// 没有时按网卡名猜。
+func ifaceKind(name string, ports map[string]string) string {
 	switch {
 	case strings.HasPrefix(name, "utun"), strings.HasPrefix(name, "ipsec"), strings.HasPrefix(name, "ppp"),
 		strings.HasPrefix(name, "tun"), strings.HasPrefix(name, "tap"):
 		return i18n.T("VPN")
-	case strings.HasPrefix(name, "en"):
-		return i18n.T("Wi-Fi")
 	case strings.HasPrefix(name, "bridge"):
+		return i18n.T("以太网")
+	}
+	if port := strings.ToLower(ports[name]); port != "" {
+		switch {
+		case strings.Contains(port, "wi-fi"):
+			return i18n.T("Wi-Fi")
+		case strings.Contains(port, "ethernet"), strings.Contains(port, "thunderbolt"):
+			return i18n.T("以太网")
+		case strings.Contains(port, "bluetooth"):
+			return i18n.T("其他")
+		}
+	}
+	switch {
+	case name == "en0":
+		return i18n.T("Wi-Fi")
+	case strings.HasPrefix(name, "en"):
 		return i18n.T("以太网")
 	}
 	return i18n.T("其他")

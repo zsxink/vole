@@ -178,6 +178,7 @@ func Run() error {
 			SpeedTest:       speed,
 			Fan:             fanMgr,
 			Snapshot:        func(ctx context.Context) (corestatus.Snapshot, error) { return firstSnapshot(ctx, stat) },
+			Ports:           sysenv.HardwarePorts,
 			DoctorInput: func(ctx context.Context) doctor.Input {
 				s, _ := corestore.Load(prefsPath)
 				snap, snapErr := firstSnapshot(ctx, stat)
@@ -223,19 +224,23 @@ func Run() error {
 	return shell.Run(shell.Options{Name: "Vole", Version: Version, Modules: modules, DefaultID: start, MenuBar: bar, Settings: prefs, Alerts: alerts, Tools: toolsOpts})
 }
 
-// firstSnapshot 从共享状态源取第一帧（最多等 5 秒），取到就停。
+// firstSnapshot 从共享状态源取一帧完整数据（最多等 5 秒）。
+// status 的第一帧是快速帧（机型、芯片、系统、电池、进程和默认路由网卡可能为空），
+// 紧跟其后的才是完整帧；共享源可能先回放上一帧缓存，所以以「有硬件信息」判断完整帧，
+// 等不到完整帧时取收到的最后一帧。
 func firstSnapshot(ctx context.Context, src corestatus.Source) (corestatus.Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var got corestatus.Snapshot
-	var ok bool
+	var frames int
 	err := src.Watch(ctx, time.Second, func(s corestatus.Snapshot) {
-		if !ok {
-			got, ok = s, true
+		frames++
+		got = s
+		if s.Model != "" || frames >= 3 {
 			cancel()
 		}
 	})
-	if ok {
+	if frames > 0 {
 		return got, nil
 	}
 	if err == nil || errors.Is(err, context.Canceled) {

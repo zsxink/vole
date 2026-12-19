@@ -24,6 +24,9 @@ const (
 	tapDisabledByUsr = 0xFFFFFFFF
 )
 
+// nsRect 与 NSRect/CGRect 内存布局一致：origin.x, origin.y, size.width, size.height。
+type nsRect struct{ X, Y, Width, Height float64 }
+
 var (
 	loadOnce  sync.Once
 	axTrusted func() uint8
@@ -31,13 +34,18 @@ var (
 
 	tapCreate  func(tap, place, options uint32, mask uint64, cb, user uintptr) uintptr
 	runLoopSrc func(alloc, port uintptr, order int64) uintptr
-	cfString   func(alloc uintptr, cstr *byte, enc uint32) uintptr
 	runLoopGet func() uintptr
 	addSource  func(rl, src, mode uintptr)
 	tapEnable  func(tap uintptr, enable uint8)
 	portInval  func(port uintptr)
 	eventField func(event uintptr, field uint32) int64
+	copyModes  func(rl uintptr) uintptr
+	arrayCount func(arr uintptr) int64
+	arrayValue func(arr uintptr, idx int64) uintptr
 	cfRelease  func(p uintptr)
+
+	msgRect        func(obj objc.ID, sel objc.SEL) nsRect
+	msgSetRectBool func(obj objc.ID, sel objc.SEL, r nsRect, display bool)
 
 	tapMu   sync.Mutex
 	tapPort uintptr
@@ -77,11 +85,20 @@ func load() {
 			bind(cg, "CGEventGetIntegerValueField", &eventField) &&
 			bind(cf, "CFMachPortCreateRunLoopSource", &runLoopSrc) &&
 			bind(cf, "CFMachPortInvalidate", &portInval) &&
-			bind(cf, "CFStringCreateWithCString", &cfString) &&
 			bind(cf, "CFRunLoopGetMain", &runLoopGet) &&
 			bind(cf, "CFRunLoopAddSource", &addSource) &&
+			bind(cf, "CFRunLoopCopyAllModes", &copyModes) &&
+			bind(cf, "CFArrayGetCount", &arrayCount) &&
+			bind(cf, "CFArrayGetValueAtIndex", &arrayValue) &&
 			bind(cf, "CFRelease", &cfRelease)) {
 			axErr = ErrNotTrusted
+			return
+		}
+		if lib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_LAZY|purego.RTLD_LOCAL); err == nil {
+			if addr, err := purego.Dlsym(lib, "objc_msgSend"); err == nil && addr != 0 {
+				purego.RegisterFunc(&msgRect, addr)
+				purego.RegisterFunc(&msgSetRectBool, addr)
+			}
 		}
 	})
 }
@@ -170,12 +187,17 @@ func BlockKeyboard(hold time.Duration, exit func()) (stop func(), err error) {
 		portInval(port)
 		return nil, ErrNotTrusted
 	}
-	modeName := append([]byte("kCFRunLoopCommonModes"), 0)
-	mode := cfString(0, &modeName[0], 0x08000100) // kCFStringEncodingUTF8
 	rl := runLoopGet()
-	addSource(rl, src, mode)
-	if mode != 0 {
-		cfRelease(mode)
+	// CFRunLoopAddSource 只认 kCFRunLoopCommonModes 常量本身，同内容的 CFString 会被当成
+	// 普通自定义模式，源永远不会触发；改取当前所有公共模式，逐个挂上这个源。
+	modes := copyModes(rl)
+	if modes != 0 {
+		for i, n := int64(0), arrayCount(modes); i < n; i++ {
+			if m := arrayValue(modes, i); m != 0 {
+				addSource(rl, src, m)
+			}
+		}
+		cfRelease(modes)
 	}
 	tapEnable(port, 1)
 
@@ -227,9 +249,22 @@ func RaiseWindow(nsWindow uintptr) {
 	if nsWindow == 0 {
 		return
 	}
+	load()
 	mygo.RunOnMain(func() {
 		w := objc.ID(nsWindow)
 		w.Send(objc.RegisterName("setLevel:"), uintptr(1000)) // NSScreenSaverWindowLevel
 		w.Send(objc.RegisterName("setCollectionBehavior:"), uintptr(1|(1<<4)|(1<<8)))
+		// mygo 的无边框窗口仍带 titled 样式，AppKit 上屏时会把它压到主屏菜单栏下方（顶部露出菜单栏高度的一条）。
+		// 改成真正的 borderless 后不再被约束，再取窗口所在屏幕的整屏 frame，让黑底盖满整块屏幕。
+		w.Send(objc.RegisterName("setStyleMask:"), uintptr(0)) // NSWindowStyleMaskBorderless
+		if msgRect == nil || msgSetRectBool == nil {
+			return
+		}
+		scr := w.Send(objc.RegisterName("screen"))
+		if scr == 0 {
+			return
+		}
+		fr := msgRect(scr, objc.RegisterName("frame"))
+		msgSetRectBool(w, objc.RegisterName("setFrame:display:"), fr, true)
 	})
 }
