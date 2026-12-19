@@ -227,6 +227,41 @@ func TestBrokenCommandLinks(t *testing.T) {
 	}
 }
 
+func TestDeadAppRegistrationsSkipsNestedAndInstalledCopies(t *testing.T) {
+	h := newHarness(t)
+	live := h.mkdir("Applications/Live.app")
+	liveHelper := filepath.Join(live, "Contents", "Frameworks", "Live Helper.app")
+	installedCopy := filepath.Join(h.env.Home, "Volumes", "Live", "Live.app")
+	tempHelper := filepath.Join(h.env.Home, "Applications", ".Temp.app.installing", "Contents", "Frameworks", "Temp Helper.app")
+	gone := filepath.Join(h.env.Home, "Applications", "Gone.app")
+	dump := fmt.Sprintf(`bundle id:                  Live (0x1)
+path:                       %s (0x2)
+identifier:                 com.example.live
+--------------------------------------------------------------------------------
+bundle id:                  Live Helper (0x3)
+path:                       %s (0x4)
+identifier:                 com.example.live.helper
+--------------------------------------------------------------------------------
+bundle id:                  Live (0x5)
+path:                       %s (0x6)
+identifier:                 com.example.live
+--------------------------------------------------------------------------------
+bundle id:                  Temp Helper (0x7)
+path:                       %s (0x8)
+identifier:                 com.example.temp.helper
+--------------------------------------------------------------------------------
+bundle id:                  Gone (0x9)
+path:                       %s (0xa)
+identifier:                 com.example.gone
+`, live, liveHelper, installedCopy, tempHelper, gone)
+	h.reply("lsregister", dump, 0)
+	c := checkDeadAppRegistrations(context.Background(), h.env)
+	if c.Status != StatusReady || c.Note != i18n.Tf("%d 个已删除 App 的打开方式注册", 1) ||
+		len(c.Detail) != 1 || c.Detail[0] != gone || c.snapshot != gone {
+		t.Fatalf("check = %+v", c)
+	}
+}
+
 func TestDeadAppRegistrations(t *testing.T) {
 	h := newHarness(t)
 	live := h.mkdir("Applications/Live.app")

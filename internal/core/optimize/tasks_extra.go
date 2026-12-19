@@ -280,41 +280,94 @@ func excludedRegistration(p string) bool {
 		strings.Contains(p, "/Developer/CoreSimulator/")
 }
 
-// parseLSRegisterDump 从 lsregister -dump 输出里提取 .app 路径，去重保序。
-func parseLSRegisterDump(out []byte) []string {
-	var paths []string
-	seen := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		rest, ok := strings.CutPrefix(line, "path:")
-		if !ok {
-			continue
-		}
-		p := strings.TrimSpace(rest)
-		p = lsregisterSuffixRe.ReplaceAllString(p, "")
-		p = strings.TrimRight(p, "/")
-		if !filepath.IsAbs(p) || !strings.HasSuffix(p, ".app") || excludedRegistration(p) {
-			continue
-		}
-		if seen[p] {
-			continue
-		}
-		seen[p] = true
-		paths = append(paths, p)
-	}
-	return paths
+// lsRegistration 是 lsregister -dump 里的一条 App 注册。
+type lsRegistration struct {
+	path       string
+	identifier string
 }
 
-// checkDeadAppRegistrations 找出打开方式注册里指向已删除 App 的条目。
+// parseLSRegisterDump 从 lsregister -dump 输出里提取 .app 注册（路径与 bundle identifier），去重保序。
+func parseLSRegisterDump(out []byte) []lsRegistration {
+	var regs []lsRegistration
+	seen := map[string]int{}
+	var cur lsRegistration
+	flush := func() {
+		if cur.path != "" {
+			if i, ok := seen[cur.path]; ok {
+				if regs[i].identifier == "" {
+					regs[i].identifier = cur.identifier
+				}
+			} else {
+				seen[cur.path] = len(regs)
+				regs = append(regs, cur)
+			}
+		}
+		cur = lsRegistration{}
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "bundle id:"):
+			flush()
+		case strings.HasPrefix(line, "identifier:"):
+			cur.identifier = strings.TrimSpace(strings.TrimPrefix(line, "identifier:"))
+		case strings.HasPrefix(line, "path:"):
+			p := strings.TrimSpace(strings.TrimPrefix(line, "path:"))
+			p = lsregisterSuffixRe.ReplaceAllString(p, "")
+			p = strings.TrimRight(p, "/")
+			if !filepath.IsAbs(p) || !strings.HasSuffix(strings.ToLower(p), ".app") || excludedRegistration(p) {
+				continue
+			}
+			if cur.path != "" {
+				flush()
+			}
+			cur.path = p
+		}
+	}
+	flush()
+	return regs
+}
+
+// nestedAppBundle 判断路径是否是另一个 App 包内的辅助 .app（Helper、Updater 等）；
+// 这类注册不是用户直接使用的 App，通常随宿主 App 更新或卸载而失效。
+func nestedAppBundle(p string) bool {
+	low := strings.ToLower(p)
+	if strings.Contains(low, "/contents/") ||
+		strings.Contains(low, ".framework/") ||
+		strings.Contains(low, ".appex/") {
+		return true
+	}
+	return strings.Contains(strings.TrimSuffix(low, ".app"), ".app/")
+}
+
+// checkDeadAppRegistrations 找出打开方式注册里指向已删除顶层 App 的条目。
 func checkDeadAppRegistrations(ctx context.Context, env *Env) Check {
 	out, exit, err := env.runTimeout(ctx, 15*time.Second, lsregisterPath, "-dump")
 	if err != nil || exit != 0 {
 		return Check{Status: StatusFailed, Note: i18n.T("无法读取打开方式注册")}
 	}
+	regs := parseLSRegisterDump(out)
+	liveIDs := map[string]bool{}
+	for _, r := range regs {
+		if r.identifier == "" {
+			continue
+		}
+		if _, err := os.Lstat(r.path); err == nil {
+			liveIDs[r.identifier] = true
+		}
+	}
 	var dead []string
-	for _, p := range parseLSRegisterDump(out) {
-		if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
-			dead = append(dead, p)
+	for _, r := range regs {
+		if nestedAppBundle(r.path) {
+			continue
+		}
+		// 同一个 bundle identifier 在磁盘上还有副本（已安装、废纸篓、其它卷）时，
+		// 不把它当成已删除 App，避免把正在使用的软件列进清理项。
+		if r.identifier != "" && liveIDs[r.identifier] {
+			continue
+		}
+		if _, err := os.Lstat(r.path); errors.Is(err, fs.ErrNotExist) {
+			dead = append(dead, r.path)
 		}
 	}
 	if len(dead) == 0 {

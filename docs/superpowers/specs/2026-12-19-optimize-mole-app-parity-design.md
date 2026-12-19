@@ -121,8 +121,10 @@ CommandDirs     []string // 默认 {"/usr/local/bin", "/usr/local/sbin", "/opt/h
 
 - 检查（只读）：
   - 运行 `lsregister -dump`（固定绝对路径，15s 超时）。失败/超时/非 0 → `failed`，`Note`「无法读取打开方式注册」。
-  - 逐行解析：去掉行首尾空白后以 `path:` 开头；取冒号后的内容去空白；去掉尾部 ` (0x[0-9a-fA-F]+)`（正则 `\s+\(0x[0-9a-fA-F]+\)$`）；去掉尾部 `/` 后必须以 `.app` 结尾。去重保序。
+  - 按 `lsregister -dump` 记录解析 `path:` 与 `identifier:`：`path:` 取冒号后的内容去空白；去掉尾部 ` (0x[0-9a-fA-F]+)`（正则 `\s+\(0x[0-9a-fA-F]+\)$`）；去掉尾部 `/` 后必须以 `.app` 结尾（不区分大小写）。同一路径去重保序。
   - 排除前缀 `/System/`、`/private/var/db/`、`/Library/Daemon Containers/`，以及路径中包含 `/Developer/CoreSimulator/` 的项。
+  - 跳过嵌套在其它 App 包内的辅助 `.app`（路径包含 `/Contents/`、`.framework/`、`.appex/`，或末尾 `.app` 之前还有 `.app/`），例如 Helper、Updater、临时安装目录里的副本。
+  - 收集磁盘上仍存在的注册的 `identifier:`；路径缺失但同一 `identifier` 在磁盘上仍有副本（已安装、废纸篓、其它卷）时跳过，避免把正在使用的软件列为已删除 App。
   - 对剩余路径 `os.Lstat`：`fs.ErrNotExist` 记为失效；存在则跳过；其他错误跳过（不下结论）。
   - 有失效 → `ready`，`Note` 用 `i18n.Tf("%d 个已删除 App 的打开方式注册", n)`；`Detail` = 失效路径（`capDetail(..., 50)`）；`Check.snapshot` = 所有失效路径按换行拼接。没有 → `unchanged`，`Note`「打开方式注册正常」。
 - 执行：
