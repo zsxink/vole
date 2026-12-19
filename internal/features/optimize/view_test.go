@@ -151,3 +151,85 @@ func TestOptimizeUIDetailAndCancel(t *testing.T) {
 	h2.drain(50 * time.Millisecond)
 	h2.want("给系统做一次小保养")
 }
+
+func newTaskChecks() []core.Check {
+	return []core.Check{
+		chk("cache_refresh", core.StatusReady, 0, "刷新缓存"),
+		chk("memory_purge", core.StatusReady, 0, "内存压力偏高"),
+		chk("eject_stale_disk_images", core.StatusReady, 0, "1 个已挂载的磁盘镜像"),
+		chk("broken_command_links_audit", core.StatusAttention, 0, "已删除 App 留下 1 个命令行工具"),
+		chk("dead_app_registrations_cleanup", core.StatusReady, 0, "1 个已删除 App 的打开方式注册"),
+	}
+}
+
+func TestOptimizeUIRepairCardAndDonePage(t *testing.T) {
+	be := &fakeBackend{
+		checks:       newTaskChecks(),
+		repairGate:   make(chan struct{}),
+		repairResult: map[string]core.RepairOutcome{"spotlight": {Status: core.RepairFailed}},
+	}
+	h := newUIHarness(t, be)
+	h.tt.SetSize(1194, 1400) // 让结果页滚动区里的修复卡片完整落在窗口内，便于点击
+	h.click("检查")
+	h.drain(100 * time.Millisecond)
+	h.want(
+		"释放闲置物理内存", "弹出闲置磁盘镜像", "检查已删除 App 留下的命令行工具", "清理打开方式里已删除的 App",
+		"修复小毛病", "输入法切换", "重启输入法", "重启 Spotlight", "重启通知中心", "重启通用剪贴板", "正常",
+	)
+	if h.m.sel["memory_purge"] || h.m.sel["eject_stale_disk_images"] || h.m.sel["dead_app_registrations_cleanup"] {
+		t.Fatal("新任务不应默认勾选")
+	}
+	if selectable(h.m.checks[3]) {
+		t.Fatal("broken_command_links_audit 不应可勾选")
+	}
+	h.click("重启输入法")
+	h.want("重启中…")
+	close(be.repairGate)
+	h.drain(100 * time.Millisecond)
+	h.want("已刷新")
+	h.click("重启 Spotlight")
+	h.drain(100 * time.Millisecond)
+	h.want("重启失败")
+
+	// 完成页仍显示修复卡片和之前的状态
+	h.click("开始优化")
+	h.want("优化 1 项？")
+	h.click("确认开始优化")
+	h.drain(100 * time.Millisecond)
+	h.want("优化完成", "修复小毛病", "重启输入法", "已刷新", "重启失败")
+	h.click("完成")
+	h.want("给系统做一次小保养")
+
+	// 重新检查后修复状态复位为正常
+	h.click("检查")
+	h.drain(100 * time.Millisecond)
+	h.want("正常")
+	if h.tt.HasText("已刷新") {
+		t.Fatalf("重新检查后应复位：%q", h.tt.Texts())
+	}
+}
+
+func TestOptimizeUIEjectConfirm(t *testing.T) {
+	be := &fakeBackend{checks: []core.Check{
+		chk("eject_stale_disk_images", core.StatusReady, 0, "1 个已挂载的磁盘镜像"),
+		chk("memory_purge", core.StatusReady, 0, "内存压力偏高"),
+	}}
+	h := newUIHarness(t, be)
+	h.click("检查")
+	h.drain(100 * time.Millisecond)
+	h.click("勾选 弹出闲置磁盘镜像")
+	h.click("勾选 释放闲置物理内存")
+	h.click("开始优化")
+	h.want(
+		"优化 2 项？",
+		"将执行 2 项（其中管理员任务 1 项）",
+		"包含需要管理员权限的任务：会弹一次管理员密码框。",
+		"弹出磁盘镜像会卸载对应卷；正在使用的卷会跳过，不会被强制弹出。",
+	)
+	h.click("取消")
+	h.click("勾选 弹出闲置磁盘镜像")
+	h.click("开始优化")
+	if h.tt.HasText("弹出磁盘镜像会卸载对应卷；正在使用的卷会跳过，不会被强制弹出。") {
+		t.Fatal("未勾选 eject_stale_disk_images 时不应出现弹出提示")
+	}
+}

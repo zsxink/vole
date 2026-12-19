@@ -34,7 +34,7 @@ var (
 
 const bottomBarH = 76
 
-// taskTitles 与 taskDescs 是 19 项任务的标题与说明；标题和说明都用 i18n.T 字面量，测试能收集到。
+// taskTitles 与 taskDescs 是 23 项任务的标题与说明；标题和说明都用 i18n.T 字面量，测试能收集到。
 var taskTitles = map[string]string{
 	"cache_refresh":                  i18n.T("Finder 缓存刷新"),
 	"saved_state_cleanup":            i18n.T("应用状态清理"),
@@ -55,6 +55,10 @@ var taskTitles = map[string]string{
 	"launch_agents_cleanup":          i18n.T("启动代理检查"),
 	"notification_cleanup":           i18n.T("通知清理"),
 	"coreduet_cleanup":               i18n.T("使用数据清理"),
+	"memory_purge":                   i18n.T("释放闲置物理内存"),
+	"eject_stale_disk_images":        i18n.T("弹出闲置磁盘镜像"),
+	"broken_command_links_audit":     i18n.T("检查已删除 App 留下的命令行工具"),
+	"dead_app_registrations_cleanup": i18n.T("清理打开方式里已删除的 App"),
 }
 
 var taskDescs = map[string]string{
@@ -77,6 +81,10 @@ var taskDescs = map[string]string{
 	"launch_agents_cleanup":          i18n.T("报告程序已不存在的 LaunchAgents"),
 	"notification_cleanup":           i18n.T("清理旧的已送达通知，减小数据库体积"),
 	"coreduet_cleanup":               i18n.T("清理旧的使用跟踪数据"),
+	"memory_purge":                   i18n.T("内存压力偏高或 swap 用量大时释放闲置内存"),
+	"eject_stale_disk_images":        i18n.T("弹出已挂载的磁盘镜像（正在使用的卷会跳过）"),
+	"broken_command_links_audit":     i18n.T("检查命令行目录里指向已删除 App 的符号链接"),
+	"dead_app_registrations_cleanup": i18n.T("从打开方式里移除指向不存在 App 的注册"),
 }
 
 func taskTitle(id string) string {
@@ -156,6 +164,7 @@ func (m *Module) resultsView(c *ui.Context, t kit.Theme) {
 					m.groupCard(c, t, core.GroupUser)
 					m.groupCard(c, t, core.GroupAdmin)
 					m.groupCard(c, t, core.GroupAudit)
+					m.repairCard(c, t)
 				})
 			})
 			m.bottomBar(c, t)
@@ -285,6 +294,62 @@ func tag(c *ui.Context, text string, color ui.Color) ui.Element {
 		Background(color.Alpha(0.16)).TextColor(color).Shrink(0).SingleLine()
 }
 
+type repairItem struct {
+	id, title, button string
+}
+
+var repairItems = []repairItem{
+	{"input_method", i18n.T("输入法切换"), i18n.T("重启输入法")},
+	{"spotlight", i18n.T("Spotlight"), i18n.T("重启 Spotlight")},
+	{"notifications", i18n.T("通知中心"), i18n.T("重启通知中心")},
+	{"universal_clipboard", i18n.T("通用剪贴板"), i18n.T("重启通用剪贴板")},
+}
+
+func (m *Module) repairStatus(id string) (string, ui.Color) {
+	if m.repairBusy[id] {
+		return i18n.T("重启中…"), gray
+	}
+	o, ok := m.repairs[id]
+	if !ok {
+		return i18n.T("正常"), gray
+	}
+	switch o.Status {
+	case core.RepairRefreshed:
+		return i18n.T("已刷新"), blue
+	case core.RepairFailed:
+		return i18n.T("重启失败"), red
+	default:
+		return i18n.T("正常"), gray
+	}
+}
+
+// repairCard 快速修复卡片：单独重启输入法、Spotlight、通知中心、通用剪贴板。
+func (m *Module) repairCard(c *ui.Context, t kit.Theme) {
+	ui.Column(c.Key("repair-card")).FillWidth().Radius(kit.RadiusL).Background(t.Surface).Border(1, ui.RGBA(255, 255, 255, 0.06)).Clip().Children(func() {
+		ui.Column(c).FillWidth().Gap(2).Padding(12, 16, 8, 16).Children(func() {
+			ui.Text(c, i18n.T("修复小毛病")).FontSize(kit.TextTitle).FontWeight(kit.WeightSemibold).SingleLine()
+			ui.Text(c, i18n.T("输入法、Spotlight、通知中心或通用剪贴板异常时，可以单独重启对应服务")).
+				FontSize(kit.TextSecondary).TextColor(t.Muted).FillWidth()
+		})
+		for _, item := range repairItems {
+			m.repairRow(c, t, item)
+		}
+	})
+}
+
+func (m *Module) repairRow(c *ui.Context, t kit.Theme, item repairItem) {
+	busy := m.repairBusy[item.id]
+	ui.Row(c.Key("repair-"+item.id)).FillWidth().Padding(8, 12).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, item.title).FontSize(kit.TextBody).Grow(1).SingleLine()
+		label, color := m.repairStatus(item.id)
+		tag(c, label, color)
+		btn := kit.PillButton(c.Key("repair-btn-"+item.id), t, item.button, false).Disabled(busy)
+		if !busy {
+			btn.OnClick(func() { m.restartRepair(item.id) })
+		}
+	})
+}
+
 // bottomBar 底部固定栏：已选 N 项 · 全选 / 清空 / 推荐 + 右侧白色胶囊「开始优化」。
 func (m *Module) bottomBar(c *ui.Context, t kit.Theme) {
 	sel := m.selected()
@@ -373,6 +438,9 @@ func (m *Module) confirmDialog(c *ui.Context, t kit.Theme) {
 				if picked["disk_verify"] {
 					line(i18n.T("磁盘校验只读，最多等待 30 秒；卷有问题时可能更久。"), t.Muted)
 				}
+				if picked["eject_stale_disk_images"] {
+					line(i18n.T("弹出磁盘镜像会卸载对应卷；正在使用的卷会跳过，不会被强制弹出。"), t.Muted)
+				}
 				line(i18n.T("执行前会重新检查；过程中可以取消，当前这一项做完就停。"), t.Muted)
 			})
 			ui.Row(c).FillWidth().Gap(10).Justify(ui.End).Children(func() {
@@ -437,29 +505,34 @@ func (m *Module) doneView(c *ui.Context, t kit.Theme) {
 	if rep.Freed > 0 {
 		title = i18n.T("已释放 ") + kit.HumanSize(rep.Freed)
 	}
-	ui.Column(c).Fill().Center().Gap(12).Padding(kit.PageTop, kit.PageX, 40, kit.PageX).Children(func() {
+	ui.Column(c).Fill().Children(func() {
 		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(kit.PageTop).DragWindow()
-		kit.Art(c, kit.ArtCleanDone, kit.ArtM)
-		ui.Text(c, title).Font(kit.Mono).FontSize(kit.TextDisplay).FontWeight(kit.WeightSemibold).SingleLine()
-		sub := fmt.Sprintf(i18n.T("执行 %d 项 · 无需处理 %d 项 · 跳过 %d 项"), appliedN, unchangedN, skippedN)
-		if rep.Canceled {
-			sub += fmt.Sprintf(i18n.T("；已取消，剩下 %d 项没有处理"), canceledN)
-		}
-		ui.Text(c, sub).FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
-		if len(problems) > 0 {
-			ui.Column(c.Key("problems")).Width(640).MaxHeight(260).Margin(10, 0, 0, 0).Radius(kit.RadiusL).Background(t.Surface).Clip().Children(func() {
-				ui.Text(c, fmt.Sprintf(i18n.T("%d 项需要留意"), len(problems))).FontSize(kit.TextSecondary).FontWeight(kit.WeightSemibold).
-					TextColor(t.Muted).Padding(12, 16, 6, 16)
-				ui.Scroll(c.Key("list")).FillWidth().MinHeight(0).Grow(1).Children(func() {
-					ui.Column(c).FillWidth().Padding(0, 8, 8, 8).Children(func() {
-						for _, o := range problems {
-							m.problemRow(c, t, o)
-						}
+		ui.Scroll(c.Key("done-scroll")).Grow(1).FillWidth().MinHeight(0).Children(func() {
+			ui.Column(c).FillWidth().AlignItems(ui.Center).Gap(12).Padding(kit.PageTop, kit.PageX, 12, kit.PageX).Children(func() {
+				kit.Art(c, kit.ArtCleanDone, kit.ArtM)
+				ui.Text(c, title).Font(kit.Mono).FontSize(kit.TextDisplay).FontWeight(kit.WeightSemibold).SingleLine()
+				sub := fmt.Sprintf(i18n.T("执行 %d 项 · 无需处理 %d 项 · 跳过 %d 项"), appliedN, unchangedN, skippedN)
+				if rep.Canceled {
+					sub += fmt.Sprintf(i18n.T("；已取消，剩下 %d 项没有处理"), canceledN)
+				}
+				ui.Text(c, sub).FontSize(kit.TextBody).TextColor(t.Muted).SingleLine()
+				if len(problems) > 0 {
+					ui.Column(c.Key("problems")).Width(640).MaxHeight(260).Margin(10, 0, 0, 0).Radius(kit.RadiusL).Background(t.Surface).Clip().Children(func() {
+						ui.Text(c, fmt.Sprintf(i18n.T("%d 项需要留意"), len(problems))).FontSize(kit.TextSecondary).FontWeight(kit.WeightSemibold).
+							TextColor(t.Muted).Padding(12, 16, 6, 16)
+						ui.Scroll(c.Key("list")).FillWidth().MinHeight(0).Grow(1).Children(func() {
+							ui.Column(c).FillWidth().Padding(0, 8, 8, 8).Children(func() {
+								for _, o := range problems {
+									m.problemRow(c, t, o)
+								}
+							})
+						})
 					})
-				})
+				}
+				ui.Column(c).Width(640).Children(func() { m.repairCard(c, t) })
 			})
-		}
-		ui.Row(c).Gap(10).Margin(14, 0, 0, 0).Children(func() {
+		})
+		ui.Row(c).FillWidth().Shrink(0).Justify(ui.Center).Gap(10).Padding(0, kit.PageX, 24, kit.PageX).Children(func() {
 			kit.PillButton(c.Key("log"), t, i18n.T("查看日志"), false).OnClick(func() { m.openPath(m.be.LogDir()) })
 			kit.PillButton(c.Key("ok"), t, i18n.T("完成"), true).OnClick(m.finish)
 		})
