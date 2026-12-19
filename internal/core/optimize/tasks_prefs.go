@@ -187,25 +187,22 @@ func readSpotlightRules(ctx context.Context, env *Env) (raw string, rules []stri
 		}
 		return "", nil, err
 	}
-	out, exit, err := env.runTimeout(ctx, 5*time.Second, "/usr/bin/plutil", "-convert", "json", "-o", "-", plist)
+	out, exit, err := env.runTimeout(ctx, 5*time.Second, "/usr/bin/plutil", "-extract", "EnabledPreferenceRules", "json", "-o", "-", plist)
 	if err != nil {
 		return "", nil, err
 	}
 	if exit != 0 {
-		return "", nil, fmt.Errorf("plutil exit %d: %s", exit, strings.TrimSpace(string(out)))
+		text := strings.TrimSpace(string(out))
+		if strings.Contains(text, "Could not extract value") || strings.Contains(text, "No value at that key path") {
+			return "", nil, errNoSpotlightRules
+		}
+		return "", nil, fmt.Errorf("plutil exit %d: %s", exit, text)
 	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(out, &obj); err != nil {
+	raw = strings.TrimSpace(string(out))
+	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
 		return "", nil, err
 	}
-	rawBytes, ok := obj["EnabledPreferenceRules"]
-	if !ok {
-		return "", nil, errNoSpotlightRules
-	}
-	if err := json.Unmarshal(rawBytes, &rules); err != nil {
-		return "", nil, err
-	}
-	return strings.TrimSpace(string(rawBytes)), rules, nil
+	return raw, rules, nil
 }
 
 // isOrphanCandidate 判断一条 Spotlight 规则是否像某个 app 的 bundle id，值得去查它是否已安装。

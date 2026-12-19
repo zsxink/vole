@@ -19,8 +19,8 @@ func TestSpotlightOrphanRules(t *testing.T) {
 	app := h.mkdir("Applications/Installed.app/Contents")
 	values := map[string]map[string]string{filepath.Join(app, "Info.plist"): {"CFBundleIdentifier": "com.example.installed"}}
 	h.on("plutil", func(args []string) (string, int, error) {
-		if args[0] == "-convert" {
-			return `{"EnabledPreferenceRules":` + raw + `}`, 0, nil
+		if args[0] == "-extract" && len(args) >= 3 && args[1] == "EnabledPreferenceRules" && args[2] == "json" {
+			return raw, 0, nil
 		}
 		// -extract KEY raw -o - <files...>
 		key := args[1]
@@ -54,6 +54,18 @@ func TestSpotlightOrphanRules(t *testing.T) {
 	if len(c.Detail) != 1 || c.Detail[0] != "com.example.orphan" {
 		t.Fatalf("detail = %v", c.Detail)
 	}
+	foundExtract := false
+	for _, call := range h.calls("plutil") {
+		if len(call.args) >= 3 && call.args[0] == "-extract" && call.args[1] == "EnabledPreferenceRules" && call.args[2] == "json" {
+			foundExtract = true
+		}
+		if len(call.args) > 0 && call.args[0] == "-convert" {
+			t.Fatalf("不应把整个 plist 转成 JSON（含 data 字段会失败）：%v", call.args)
+		}
+	}
+	if !foundExtract {
+		t.Fatalf("plutil 调用 = %+v，应包含 -extract EnabledPreferenceRules json", h.calls("plutil"))
+	}
 	o := runSpotlightOrphanRules(context.Background(), h.env, c)
 	if o.Status != StatusApplied {
 		t.Fatalf("outcome = %+v", o)
@@ -71,7 +83,10 @@ func TestSpotlightRunRejectsChangedRules(t *testing.T) {
 	h.write("Library/Preferences/com.apple.Spotlight.plist", "x")
 	current := `["com.example.orphan"]`
 	h.on("plutil", func(args []string) (string, int, error) {
-		return `{"EnabledPreferenceRules":` + current + `}`, 0, nil
+		if args[0] == "-extract" && len(args) >= 3 && args[1] == "EnabledPreferenceRules" && args[2] == "json" {
+			return current, 0, nil
+		}
+		return "", 1, nil
 	})
 	h.on("mdfind", func(args []string) (string, int, error) { return "", 0, nil })
 	c := checkSpotlightOrphanRules(context.Background(), h.env)
@@ -91,8 +106,21 @@ func TestSpotlightRunRejectsChangedRules(t *testing.T) {
 func TestSpotlightCheckCorruptPlist(t *testing.T) {
 	h := newHarness(t)
 	h.write("Library/Preferences/com.apple.Spotlight.plist", "garbage")
-	h.on("plutil", func(args []string) (string, int, error) { return "Invalid object", 1, nil })
+	h.on("plutil", func(args []string) (string, int, error) {
+		return "Property List error: Unexpected character at line 1", 1, nil
+	})
 	if c := checkSpotlightOrphanRules(context.Background(), h.env); c.Status != StatusFailed || c.Note != i18n.T("无法读取 Spotlight 规则") {
+		t.Fatalf("check = %+v", c)
+	}
+}
+
+func TestSpotlightCheckMissingKey(t *testing.T) {
+	h := newHarness(t)
+	h.write("Library/Preferences/com.apple.Spotlight.plist", "x")
+	h.on("plutil", func(args []string) (string, int, error) {
+		return "Could not extract value, error: No value at that key path or invalid key path: EnabledPreferenceRules", 1, nil
+	})
+	if c := checkSpotlightOrphanRules(context.Background(), h.env); c.Status != StatusUnchanged || c.Note != i18n.T("没有 Spotlight 孤立规则") {
 		t.Fatalf("check = %+v", c)
 	}
 }
